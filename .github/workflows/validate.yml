@@ -26,6 +26,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python tests/test_aucune_donnee_personnelle.py
+      - run: python tests/test_compatibilite_ha.py
   home-assistant:
     runs-on: ubuntu-latest
     steps:

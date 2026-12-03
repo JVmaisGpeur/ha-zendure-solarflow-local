@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.1
+
+### Correction
+- **Compatibilité Home Assistant 2026.12** : plus d'avertissement « Detected that custom integration 'zendure_local' accesses `DeviceEntry.config_entries` » dans le journal. L'action `set_external_control` retrouve la batterie ou le groupe par l'entrée unique de l'appareil (`config_entry_id`). Sans ce correctif, l'action aurait cessé de fonctionner avec Home Assistant 2027.10. Aucun changement de comportement ni de contrat d'interface. / Home Assistant 2026.12 compatibility: no more deprecation warning; no behaviour or interface change.
+- Un test vérifie qu'aucun usage obsolète ne revient. / A test guards against deprecated uses.
+
 ## v1.7.0
 
 D'où vient l'énergie qui charge la batterie, réseau ou solaire, et ce que contient la batterie selon son origine. L'intégration ne fait que compter : aucune consigne ne change, aucune requête ni écriture n'est ajoutée vers la batterie.
