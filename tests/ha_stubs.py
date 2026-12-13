@@ -89,7 +89,7 @@ class _Units:
 
 
 _const = _mod(
-    "homeassistant.const", CONF_HOST="host", STATE_UNAVAILABLE="unavailable", STATE_UNKNOWN="unknown",
+    "homeassistant.const", CONF_HOST="host", EVENT_HOMEASSISTANT_STOP="homeassistant_stop", STATE_UNAVAILABLE="unavailable", STATE_UNKNOWN="unknown",
     STATE_OFF="off", STATE_ON="on", PERCENTAGE="%", SIGNAL_STRENGTH_DECIBELS_MILLIWATT="dBm",
     EntityCategory=EntityCategory,
 )
@@ -540,10 +540,24 @@ class FakeStates(dict):
     pass
 
 
+class FakeBus:
+    def __init__(self):
+        self.once: dict[str, list] = {}
+
+    def async_listen_once(self, event, cb):
+        self.once.setdefault(event, []).append(cb)
+        return lambda: cb in self.once.get(event, []) and self.once[event].remove(cb)
+
+    async def fire(self, event):
+        for cb in self.once.pop(event, []):
+            await cb(None)
+
+
 class FakeHass:
     def __init__(self, loop):
         self.loop = loop
         self.states = FakeStates()
+        self.bus = FakeBus()
         self.state_listeners: dict[str, list] = {}
         self.config_entries = FakeConfigEntries(self)
         self.entities: dict[str, list] = {}
@@ -555,7 +569,7 @@ class FakeHass:
         return self.loop.create_task(coro)
 
     def set_state(self, entity_id, value, unit="W"):
-        self.states[entity_id] = types.SimpleNamespace(state=str(value), attributes={"unit_of_measurement": unit})
+        self.states[entity_id] = types.SimpleNamespace(state=str(value), attributes={"unit_of_measurement": unit}, last_reported=_utcnow())
         for cb in list(self.state_listeners.get(entity_id, [])):
             cb(None)
 

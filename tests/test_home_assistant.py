@@ -17,6 +17,7 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 
 import voluptuous_serialize  # noqa: E402
 from homeassistant import config_entries  # noqa: E402
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.helpers import config_validation as cv  # noqa: E402
@@ -209,4 +210,22 @@ async def test_groupe_assistant_et_options(hass: HomeAssistant) -> None:
     group = hass.config_entries.async_get_entry(group.entry_id)
     assert group.options["priority_order"] == [b2.entry_id]
     assert group.state is config_entries.ConfigEntryState.LOADED
+    await _tout_decharger(hass)
+
+
+async def test_arret_home_assistant(hass: HomeAssistant) -> None:
+    """v1.7.2 : en mode automatique, la batterie est mise au repos à l'arrêt de Home Assistant."""
+    _capteurs_fictifs(hass)
+    entry = await _ajouter_batterie(hass, "192.0.2.10")
+    mode = next(e for u, e in _entites(hass, entry).items() if u.endswith("operating_mode"))
+    await hass.services.async_call("select", "select_option", {"entity_id": mode, "option": "smart"}, blocking=True)
+    await hass.async_block_till_done()
+    consignes = [p for _, p in WRITES if "outputLimit" in p]
+    assert consignes and consignes[-1]["outputLimit"] > 250, WRITES  # 350 W soutirés
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    consignes = [p for _, p in WRITES if "outputLimit" in p]
+    assert consignes[-1]["outputLimit"] == 0 and consignes[-1]["inputLimit"] == 0, WRITES
+    assert hass.states.get(mode).state == "smart"
     await _tout_decharger(hass)

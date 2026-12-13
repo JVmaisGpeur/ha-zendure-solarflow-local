@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.2
+
+### Corrections
+- **Une même mesure du compteur n'est plus corrigée deux fois.** Avec un compteur qui publie toutes les 5 s ou plus, un second calcul pouvait partir avant la mesure suivante et corriger une deuxième fois un écart déjà traité : la maison injectait puis soutirait à tour de rôle. La régulation attend maintenant une mesure prise après la réponse de la batterie ; un changement de sens contraire reste corrigé tout de suite. Chaque nouvelle mesure est aussi prise en compte dès son arrivée. En simulation, énergie échangée avec le réseau quand un appareil de 2 000 W s'allume et s'éteint souvent : environ −35 % avec un compteur à 5 s. / A meter reading is no longer corrected twice: with slow meters (5 s or more) this caused alternating export and import.
+- **Compteur bloqué** sur une valeur : la consigne n'augmente plus jusqu'à la limite. / Frozen meter: the setpoint no longer climbs to the limit.
+- **Groupe : reste d'arrondi redonné.** 210 W demandés à deux batteries donnent 210 W (110 + 100), et non plus 200 W. Le petit soutirage permanent de quelques watts disparaît. Limites et circuits partagés toujours respectés. / Groups: the rounding remainder is no longer lost.
+- **Arrêt de Home Assistant** : dans un mode automatique, la batterie est mise au repos au lieu de garder sa dernière consigne sans surveillance. Le mode est gardé et la régulation reprend au démarrage. Une consigne manuelle reste en place. Sans effet en cas de coupure brutale. / On Home Assistant stop, batteries in an automatic mode are set to 0 W; manual setpoints are kept.
+
+### À savoir
+- Le gain appris par les versions précédentes, qui compensait ce défaut, est remis une fois à sa valeur de départ. Le rythme du compteur, son bruit et le temps de réponse appris sont gardés : rien à faire. / The previously learned gain is reset once; nothing to do.
+- Aucun changement d'entité, d'option ni de contrat d'interface. / No entity, option or interface change.
+
 ## v1.7.1
 
 ### Correction

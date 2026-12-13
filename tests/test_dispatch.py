@@ -118,6 +118,21 @@ def test_circuit_charge_discharge_differ():
     assert d.capability(ms, 1, circ) == 800 and d.capability(ms, -1, circ) == 1200
 
 
+def test_rounding_remainder():
+    """v1.7.2 : le reste d'arrondi est redonné, sans dépasser limite ni circuit."""
+    ms = [M("a", max_charge=2400, max_discharge=2400), M("b", max_charge=2400, max_discharge=2400)]
+    for total in (10, 30, 210, 230, 1490, -210, -10):
+        for strat in (d.SIMULTANEOUS, d.SOC_BALANCE, d.PRIORITY):
+            p = d.dispatch(total, ms, strat)
+            check(p, ms, total)
+            assert sum(p.values()) == total, (strat, total, p)
+    assert d.dispatch(210, ms, d.SIMULTANEOUS) == {"a": 110, "b": 100}
+    circ = [C({"a", "b"}, 805)]
+    p = d.dispatch(2000, ms, d.SIMULTANEOUS, None, circ)
+    check(p, ms, 2000, circ)
+    assert sum(p.values()) == 800, p
+
+
 def test_random_invariants():
     rnd = random.Random(7)
     for _ in range(3000):
@@ -137,6 +152,8 @@ def test_random_invariants():
             # Tout ce qui est possible est utilisé (à 10 W près par batterie)
             possible = min(abs(total), d.capability(ms, 1 if total > 0 else -1, circ))
             assert sum(abs(v) for v in p.values()) >= possible - d.STEP * n - 1e-6, (strat, p, total, possible)
+            if not circ:  # aucun reste d'arrondi perdu
+                assert sum(abs(v) for v in p.values()) > possible - d.STEP - 1e-3, (strat, p, total, possible)
 
 
 if __name__ == "__main__":

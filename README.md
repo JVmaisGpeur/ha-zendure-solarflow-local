@@ -212,6 +212,8 @@ Elle affiche la batterie animée (ou le SOC global d'un groupe), la courbe 24 h,
 ## Régulation
 
 - Recalcul à **chaque mesure du compteur** (environ 1 s avec un Shelly), batterie relue toutes les 2 s pendant la régulation.
+- Après une commande, la régulation attend une mesure du compteur prise **une fois la batterie en place** : un même écart n'est jamais corrigé deux fois, même avec un compteur lent.
+- À l'**arrêt de Home Assistant**, une batterie en mode automatique est mise au repos (0 W) et la régulation reprend au démarrage ; une consigne manuelle reste en place.
 - Protection contre les dépassements et oscillations ; **affinage fin** des petits écarts qui durent.
 - **Réglage automatique** (activé par défaut) : apprend le rythme du compteur, son bruit et le temps de réponse des batteries ; boutons **Mesurer la réponse de la batterie** et **Réinitialiser l'apprentissage**.
 

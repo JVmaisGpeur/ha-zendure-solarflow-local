@@ -212,6 +212,8 @@ It shows the animated battery (or the global SOC of a group), the 24 h chart, ca
 ## Regulation
 
 - Recomputed on **every meter reading** (about 1 s with a Shelly), battery polled every 2 s while regulating.
+- After a command, regulation waits for a meter reading taken **once the battery has responded**: the same offset is never corrected twice, even with a slow meter.
+- When **Home Assistant stops**, a battery in an automatic mode is set to rest (0 W) and regulation resumes at startup; a manual setpoint stays in place.
 - Protection against overshoot and oscillation; **fine trim** of small persistent offsets.
 - **Auto-tuning** (on by default): learns the meter rate, its noise and the batteries' response time; **Measure battery response** and **Reset learning** buttons.
 

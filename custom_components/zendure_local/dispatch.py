@@ -8,6 +8,8 @@ Règles garanties :
 - G7 : chaque part respecte la limite de sa batterie (0 si elle ne peut pas aller dans ce
   sens : SOC min / max, SOC cible, indisponible) ; le surplus est reporté sur les autres ;
 - G9 : la somme ne dépasse jamais ce que les batteries disponibles peuvent faire ;
+- le total arrondi à 10 W est entièrement réparti : le reste d'arrondi va aux batteries qui ont
+  le plus grand reste, sans dépasser une limite ni un circuit ;
 - G12 : la somme des parts des batteries d'un même circuit ne dépasse jamais sa limite.
 """
 
@@ -104,6 +106,28 @@ def _apply_circuits(parts: dict[str, float], caps: dict[str, float], circuits: l
     return changed
 
 
+def _round_parts(
+    parts: dict[str, float], limits: dict[str, float], circuits: list[Circuit], sign: int
+) -> dict[str, float]:
+    """Arrondit chaque part à 10 W vers le bas, puis redonne les dizaines perdues."""
+    out = {i: int((v + 1e-6) // STEP) * STEP for i, v in parts.items()}
+    missing = int((sum(parts.values()) + 1e-6) // STEP) - sum(out.values()) // STEP
+    # Plus grand reste d'abord ; à égalité, l'ordre des batteries (toujours le même)
+    for i in sorted(parts, key=lambda k: -round(parts[k] - out[k], 3)):
+        if missing <= 0:
+            break
+        if parts[i] - out[i] < 1e-3 or out[i] + STEP > limits[i] + 1e-6:
+            continue
+        if any(
+            i in c.members and sum(out[k] for k in out if k in c.members) + STEP > c.limit_for(sign) + 1e-6
+            for c in circuits
+        ):
+            continue
+        out[i] += STEP
+        missing -= 1
+    return out
+
+
 def capability(members: list[Member], sign: int, circuits: list[Circuit] | None = None) -> float:
     """Puissance maximale possible dans un sens (+1 décharge, −1 charge), circuits compris."""
     return sum(abs(v) for v in dispatch(sign * 1e9, members, SIMULTANEOUS, None, circuits, rounding=False).values())
@@ -126,6 +150,7 @@ def dispatch(
     circuits = [c for c in (circuits or []) if c.limit_for(sign) > 0 and c.members]
     by_id = {m.id: m for m in members}
     caps = {m.id: _cap(m, sign) for m in members}
+    limits = dict(caps)  # caps est réduit ensuite par les circuits
 
     if strategy == PRIORITY:
         order = [i for i in (priority_order or []) if i in by_id]
@@ -163,8 +188,8 @@ def dispatch(
             for i, v in extra.items():
                 parts[i] += v
 
+    if rounding:
+        parts = _round_parts(parts, limits, circuits, sign)
     for i, v in parts.items():
-        if rounding:
-            v = int(v // STEP) * STEP  # arrondi vers le bas : jamais au-dessus d'une limite
         result[i] = sign * v
     return result

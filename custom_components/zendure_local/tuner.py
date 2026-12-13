@@ -23,7 +23,7 @@ from typing import Any
 # Bornes des paramètres appris
 GAIN_MIN, GAIN_MAX = 0.5, 1.0
 DEADBAND_MIN, DEADBAND_MAX = 15.0, 80.0
-GAP_MIN, GAP_MAX = 0.5, 10.0
+GAP_MIN = 0.5  # s
 SETTLE_MIN, SETTLE_MAX = 3.0, 20.0
 
 MIN_STEP = 150.0  # W : seules les commandes assez grandes servent à mesurer la réponse
@@ -51,6 +51,7 @@ class TunerState:
     gain: float = 0.9
     responses: int = 0
     overshoots: int = 0
+    version: int = 2  # 2 : une mesure du compteur ne sert qu'une fois (v1.7.2)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -60,6 +61,10 @@ class TunerState:
         if not data:
             return cls()
         known = {k: data[k] for k in cls.__dataclass_fields__ if k in data}
+        if known.get("version", 1) < 2:
+            # Le gain appris avant la v1.7.2 compensait les corrections faites deux fois
+            for key in ("gain", "overshoots", "version"):
+                known.pop(key, None)
         return cls(**known)
 
 
@@ -114,9 +119,11 @@ class AutoTuner:
 
     @property
     def min_gap(self) -> float:
+        """Délai entre deux calculs. Avec un compteur lent, chaque mesure est prise en compte
+        dès son arrivée : c'est le régulateur qui évite de s'en servir deux fois."""
         if self.state.meter_period is None:
             return self.default_gap
-        return _clamp(0.9 * self.state.meter_period, GAP_MIN, GAP_MAX)
+        return max(GAP_MIN, min(0.9 * self.state.meter_period, self.default_gap))
 
     @property
     def settle_timeout(self) -> float:

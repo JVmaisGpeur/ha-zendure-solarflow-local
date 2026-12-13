@@ -576,12 +576,88 @@ async def s_calibrating(loop):
     ok("Calibration : suit socStatus, groupe vrai avec la liste des batteries, alerte Réparations après 72 h, levée à la fin")
 
 
+async def s_meter_reading_used_once(loop):
+    """v1.7.2 : compteur lent, une même mesure n'est pas corrigée deux fois."""
+    for period in (5.0, 11.0):
+        worst = 0.0
+        for phase in range(6):  # l'appareil démarre à des moments différents du cycle
+            hass, integ, bats, entries, g = await w.setup(loop, SPECS, group={"hosts": [AC, ACP], "options": {}})
+            await select(hass, g, "strategy", "simultaneous")
+            world = w.World(loop, hass, bats, seed=phase, noise=3, meter_period=period)
+            world.start()
+            await select(hass, g, "operating_mode", "smart")
+            await asyncio.sleep(300 + phase * period / 6)
+            t0 = loop.time()
+            world.load += 1000
+            await asyncio.sleep(90)
+            after = [x[1] for x in world.log if x[0] > t0]
+            worst = max(worst, -min(after))
+            assert abs(statistics.mean(after[-4:])) < 25, after
+            world._task.cancel()
+            await hass.config_entries.unload(g)
+        assert worst < 60, f"compteur {period:.0f} s : {worst:.0f} W injectés après un appareil de 1 000 W"
+        ok(f"Compteur à {period:.0f} s, appareil de 1 000 W : aucun dépassement (injection max {worst:.0f} W)")
+
+
+async def s_meter_frozen_no_escalation(loop):
+    """v1.7.2 : compteur bloqué sur une valeur, la consigne ne monte pas jusqu'à la limite."""
+    hass, integ, bats, entries, _ = await w.setup(loop, {ACP: SPECS[ACP]})
+    e = entries[ACP]
+    await select(hass, e, "operating_mode", "smart")
+    hass.set_state(w.GRID, 300)  # puis plus aucune mesure
+    await asyncio.sleep(600)
+    sp = e.runtime_data.power_setpoint
+    assert 250 <= sp <= 600, f"consigne {sp} W avec un compteur bloqué à 300 W"
+    hass.set_state(w.GRID, "unavailable")
+    await asyncio.sleep(10)
+    assert e.runtime_data.power_setpoint == 0
+    ok(f"Compteur bloqué à 300 W pendant 10 min : consigne arrêtée à {sp:.0f} W ; compteur indisponible : 0 W")
+
+
+async def s_home_assistant_stop(loop):
+    """v1.7.2 : à l'arrêt de Home Assistant, batteries au repos en mode automatique seulement."""
+    hass, integ, bats, entries, g = await w.setup(loop, SPECS, group={"hosts": [AC, ACP], "options": {}})
+    world = w.World(loop, hass, bats, seed=2, noise=3)
+    world.load = 1500
+    world.start()
+    await select(hass, g, "operating_mode", "smart")
+    await asyncio.sleep(60)
+    assert sum(b.ac for b in bats.values()) > 1300
+    await hass.bus.fire("homeassistant_stop")
+    await asyncio.sleep(30)
+    assert all(b.target() == 0 for b in bats.values()), [b.props for b in bats.values()]
+    assert g.runtime_data.regulator.mode == "smart", "le mode doit être gardé pour le redémarrage"
+    world._task.cancel()
+
+    hass, integ, bats, entries, _ = await w.setup(loop, {ACP: SPECS[ACP]})
+    world = w.World(loop, hass, bats, seed=2, noise=3)
+    world.start()
+    await set_number(hass, entries[ACP], "power_setpoint", 700)
+    await asyncio.sleep(5)
+    await hass.bus.fire("homeassistant_stop")
+    await asyncio.sleep(10)
+    assert bats[ACP].target() == 700, (bats[ACP].props, bats[ACP].commands, bats[ACP].soc)
+    ok("Arrêt de Home Assistant : groupe au repos (0 W), mode gardé ; consigne manuelle de 700 W laissée en place")
+
+
+async def s_learned_gain_migrated(loop):
+    """v1.7.2 : le gain appris avec l'ancien défaut est oublié, le reste est gardé."""
+    from zendure_local.tuner import TunerState
+
+    old = TunerState.from_dict({"meter_period": 5.0, "noise": 9.0, "response_time": 3.5, "gain": 0.55, "responses": 40, "overshoots": 12})
+    assert (old.gain, old.overshoots, old.meter_period, old.responses) == (0.9, 0, 5.0, 40), old
+    again = TunerState.from_dict({**old.as_dict(), "gain": 0.8})
+    assert again.gain == 0.8
+    ok("Apprentissage : gain d'avant la 1.7.2 oublié une seule fois, rythme, bruit et temps de réponse gardés")
+
+
 SCENARIOS = [
     s_single_battery_unchanged, s_grid_charge_target_and_import, s_restart_persistence, s_circuit_limit,
     s_group_soc_balance_converges, s_simultaneous, s_priority_switchover, s_degraded,
     s_member_settings_and_leave, s_leave_and_delete, s_group_slow_meter_no_reversal,
     s_caps_default_no_effect, s_charge_cap, s_discharge_cap_zero, s_group_charge_cap, s_excluded_power,
     s_pilot_expiry_and_manual_restart, s_no_flash_writes, s_calibrating,
+    s_meter_reading_used_once, s_meter_frozen_no_escalation, s_home_assistant_stop, s_learned_gain_migrated,
 ]
 
 if __name__ == "__main__":

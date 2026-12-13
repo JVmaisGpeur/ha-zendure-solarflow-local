@@ -28,7 +28,7 @@ import logging
 import math
 import time
 
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
@@ -37,6 +37,7 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_DEADBAND,
@@ -91,6 +92,11 @@ STORE_VERSION = 1
 TRIM_DELAY = 12.0  # s de calme (sans commande) avant d'affiner
 TRIM_MIN = 5.0  # W : en dessous, l'écart moyen est négligeable
 TRIM_ALPHA = 0.15  # lissage de la moyenne glissante de l'écart
+# Une même mesure du compteur ne sert qu'une fois : après une commande, on attend une mesure
+# prise une fois la batterie arrivée à sa consigne (v1.7.2)
+METER_WAIT_DEFAULT = 3.0  # s : temps de réponse supposé tant qu'il n'est pas appris
+METER_WAIT_MAX = 6.0  # s
+METER_RETRY = 30.0  # s sans nouvelle mesure (ou 3 rythmes de compteur) : un seul nouvel essai
 IMPORT_LIMIT_MARGIN = 50.0  # W : en dessous de la charge max possible → limité par le soutirage
 
 
@@ -118,6 +124,9 @@ class ZendureRegulator:
         self._manual_wanted: float | None = None  # consigne manuelle demandée (avant plafonds)
         self._last_run = 0.0
         self._last_cmd = 0.0
+        self._last_dir = 0  # sens de la dernière commande (+1 / −1), 0 = aucune depuis le changement de mode
+        self._retried = False  # la mesure en place a déjà servi à un nouvel essai
+        self._stopping = False
         self._pending: Callable[[], None] | None = None
         self._rerun = False
         self.mode = MODE_MANUAL
@@ -139,6 +148,9 @@ class ZendureRegulator:
         )
         self._store: Store = Store(hass, STORE_VERSION, f"{DOMAIN}.tuner.{target.config_entry.entry_id}")
         self._unsub_battery = target.async_add_listener(self._on_battery)
+        self._unsub_stop: Callable[[], None] | None = hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._async_on_stop
+        )
 
     # ------------------------------------------------------------ paramètres
     @property
@@ -238,8 +250,26 @@ class ZendureRegulator:
             self._notify()
             self._schedule()
 
+    async def _async_on_stop(self, _event) -> None:
+        """Arrêt de Home Assistant : sans régulation, la batterie garderait sa dernière consigne.
+
+        Dans un mode automatique elle est mise au repos ; le mode est gardé et la régulation
+        reprend au démarrage. Une consigne manuelle est un choix : elle reste en place."""
+        self._unsub_stop = None
+        regulating = self.regulating
+        self._stopping = True
+        self.stop()
+        if not regulating:
+            return
+        async with self._lock:  # après la commande éventuellement en cours
+            if self.coordinator.power_setpoint != 0:
+                await self._send(0)
+
     def shutdown(self) -> None:
         self.stop()
+        if self._unsub_stop:
+            self._unsub_stop()
+            self._unsub_stop = None
         self._unsub_battery()
         self._store.async_delay_save(self.tuner.state.as_dict, 0)
 
@@ -260,6 +290,7 @@ class ZendureRegulator:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="grid_sensor_required")
         self.stop()
         self.mode = mode
+        self._last_dir = 0
         self._manual_wanted = self.coordinator.power_setpoint if mode == MODE_MANUAL else None
         if mode == MODE_OFF:
             self._set_state(STATE_OFF)
@@ -303,7 +334,7 @@ class ZendureRegulator:
     @callback
     def _schedule(self) -> None:
         """Lance un calcul tout de suite, ou dès que le délai minimum est écoulé."""
-        if not self.regulating or self.testing:
+        if not self.regulating or self.testing or self._stopping:
             return
         if self._lock.locked():
             self._rerun = True
@@ -336,6 +367,32 @@ class ZendureRegulator:
             return None
         return -value if self.invert else value
 
+    def _grid_read_at(self) -> float:
+        """Instant (monotonic) de la dernière mesure publiée par le compteur, même inchangée."""
+        state = self.hass.states.get(self.sensor)
+        age = (dt_util.utcnow() - state.last_reported).total_seconds()
+        return time.monotonic() - max(0.0, age)
+
+    def _reading_usable(self, error: float) -> bool:
+        """Faux si la mesure du compteur ne tient pas encore compte de la dernière commande.
+
+        Sans cette attente, un compteur lent (5 s et plus) faisait corriger deux fois le même
+        écart : soutirage et injection à tour de rôle."""
+        if not self._last_dir:
+            return True
+        read_at = self._grid_read_at()
+        response = min(self.tuner.state.response_time or METER_WAIT_DEFAULT, METER_WAIT_MAX)
+        if read_at >= self._last_cmd + response:
+            self._retried = False
+            return True
+        if read_at > self._last_cmd and error * self._last_dir < 0:
+            return True  # mesure nouvelle et de sens contraire : la maison a changé, on réagit
+        retry = max(METER_RETRY, 3 * (self.tuner.state.meter_period or 0.0))
+        if not self._retried and time.monotonic() - self._last_cmd > retry:
+            self._retried = True  # compteur muet : un seul nouvel essai, jamais d'escalade
+            return True
+        return False
+
     async def _async_regulate(self) -> None:
         async with self._lock:
             self._last_run = time.monotonic()
@@ -351,7 +408,7 @@ class ZendureRegulator:
                     self.hass.loop.call_soon(self._schedule)
 
     async def _regulate_once(self) -> None:
-        if not self.regulating:
+        if not self.regulating or self._stopping:
             return
         c = self.coordinator
         grid = self._read_grid()
@@ -386,6 +443,15 @@ class ZendureRegulator:
                 target, lo, hi = self._target, -mx, 0
 
             error = grid - target
+            if not self._reading_usable(error):
+                # Rien à corriger avec cette mesure ; les limites et plafonds restent appliqués.
+                # (Puissance à ne pas couvrir : elle dépend de la mesure, on attend aussi.)
+                held = max(lo, min(hi, sp))
+                if held == sp and self.excluded_power > 0:
+                    self._notify()
+                    return
+                await self._finish(held, sp, charge_target, stable=held == sp)
+                return
             self._last_error = error
             trim = False
             if abs(error) < self.deadband:
@@ -511,6 +577,7 @@ class ZendureRegulator:
 
     async def _send(self, watts: float) -> None:
         self._last_cmd = time.monotonic()
+        self._last_dir = 1 if watts > self.coordinator.power_setpoint else -1
         if self.regulating:
             self.tuner.on_command(self._last_cmd, self.coordinator.battery_ac_power, watts, self._last_error)
         try:
