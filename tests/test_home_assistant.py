@@ -260,6 +260,8 @@ async def test_ecretage(hass: HomeAssistant) -> None:
     assert hass.states.get(limite).attributes["measured_on"] == "phase"
     assert hass.states.get(reserve).attributes["peak_reserve_kwh"] == 0.19  # 8 % de 2,4 kWh
     WRITES.clear()
+    # Le délai minimum entre deux calculs est écoulé (l'horloge du test n'avance pas seule)
+    entry.runtime_data.regulator._last_run = -1e9
     hass.states.async_set("sensor.phase_2", "4000", {"device_class": "power", "unit_of_measurement": "W"})
     await hass.async_block_till_done()
     consignes = [p for _, p in WRITES if "outputLimit" in p]
