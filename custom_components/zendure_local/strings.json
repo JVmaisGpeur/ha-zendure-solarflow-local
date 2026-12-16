@@ -112,7 +112,8 @@
           "solar_sensor": "Solar production sensor (for “Store solar”)",
           "min_soc": "Minimum state of charge (%)",
           "max_soc": "Maximum state of charge (%)",
-          "members": "Batteries in the group (2 to 4)"
+          "members": "Batteries in the group (2 to 4)",
+          "phase_sensor": "Connection phase sensor (three-phase, optional)"
         },
         "description": "The essentials are here. The sensors are the meter's (positive = the home draws from the grid) and solar production (optional). On a group, these settings replace those of the member batteries. Other settings are in the collapsed sections: the defaults suit most installations.",
         "sections": {
@@ -197,7 +198,8 @@
           "solar_sensor": "Optional. Panel production (W), for the “Store solar” mode and the card.",
           "min_soc": "The battery never goes below this level. Written to the battery, as in the Zendure app.",
           "max_soc": "The battery never charges above this level. Written to the battery, as in the Zendure app.",
-          "members": "Batteries controlled by this group (2 to 4). Removing a battery gives it back the mode it had before joining."
+          "members": "Batteries controlled by this group (2 to 4). Removing a battery gives it back the mode it had before joining.",
+          "phase_sensor": "Three-phase only. Power (W) of the phase this battery is plugged into, same sign as the meter sensor. Peak shaving then compares this phase with the maximum power, which is the limit of one phase. Empty: the meter total is compared, and the other phases are not protected."
         }
       }
     },
@@ -373,7 +375,8 @@
           "group": "Controlled by the group",
           "charge_capped": "Charge capped",
           "discharge_capped": "Discharge capped",
-          "load_excluded": "Power not covered"
+          "load_excluded": "Power not covered",
+          "peak_shaving": "Peak shaving"
         }
       },
       "external_control": {
@@ -396,6 +399,9 @@
       },
       "calibration_time": {
         "name": "Calibration time"
+      },
+      "peak_shaving_energy": {
+        "name": "Peak shaving energy"
       }
     },
     "number": {
@@ -461,6 +467,12 @@
             "name": "Ignored: set by the group"
           }
         }
+      },
+      "peak_limit": {
+        "name": "Maximum power at the meter"
+      },
+      "peak_reserve": {
+        "name": "Peak shaving reserve"
       }
     },
     "select": {
@@ -532,6 +544,9 @@
     "switch": {
       "auto_tune": {
         "name": "Regulation auto-tuning"
+      },
+      "single_battery_low_power": {
+        "name": "Single battery at low power"
       }
     },
     "button": {

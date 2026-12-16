@@ -32,6 +32,7 @@ class FakeBattery:
         self.drop_writes = 0
         self.soc_status = 0  # 1 = calibration du SOC en cours
         self.fault = 0
+        self.heat = 0  # 1 = modules en chauffe (heatState) : l'énergie prise ne charge pas
         self.commands: list[tuple[float, float]] = []  # (instant, consigne)
 
     def target(self) -> float:
@@ -49,7 +50,8 @@ class FakeBattery:
         tgt = self.target()
         d = tgt - self.ac
         self.ac += max(-self.ramp * dt, min(self.ramp * dt, d))
-        self.soc -= self.ac * dt / 3600 / self.capacity_wh * 100
+        if not self.heat:
+            self.soc -= self.ac * dt / 3600 / self.capacity_wh * 100
         self.soc = max(0.0, min(100.0, self.soc))
 
     def report(self) -> dict:
@@ -65,7 +67,7 @@ class FakeBattery:
                 "inverseMaxPower": self.discharge_max, "chargeAvailPower": 0, "dischargeAvailPower": 0,
                 "derateFlag": 0, "is_error": self.fault, "hyperTmp": 3031, "packNum": len(self.packs),
                 "remainOutTime": 59940, "packState": 0,
-                "socStatus": self.soc_status, "batCalTime": 43200,
+                "socStatus": self.soc_status, "batCalTime": 43200, "heatState": self.heat,
             },
             "packData": [{"sn": f"P{i}", "packType": t, "socLevel": int(self.soc), "maxTemp": 2971,
                           "totalVol": 5080, "batcur": 0, "maxVol": 340, "minVol": 334} for i, t in enumerate(self.packs)],

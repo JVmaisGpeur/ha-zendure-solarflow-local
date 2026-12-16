@@ -112,7 +112,8 @@
           "solar_sensor": "Capteur de production solaire (pour « Stocker le solaire »)",
           "min_soc": "Niveau de charge minimum (%)",
           "max_soc": "Niveau de charge maximum (%)",
-          "members": "Batteries du groupe (2 à 4)"
+          "members": "Batteries du groupe (2 à 4)",
+          "phase_sensor": "Capteur de la phase de raccordement (triphasé, facultatif)"
         },
         "description": "L'essentiel est ici. Les capteurs sont ceux du compteur (positif = la maison soutire au réseau) et de la production solaire (facultatif). Sur un groupe, ces réglages remplacent ceux des batteries membres. Les autres réglages sont dans les sections repliées : les valeurs par défaut conviennent dans la plupart des cas.",
         "sections": {
@@ -197,7 +198,8 @@
           "solar_sensor": "Facultatif. Production des panneaux (W), pour le mode « Stocker le solaire » et la carte.",
           "min_soc": "La batterie ne descend jamais en dessous de ce niveau. Ce réglage est écrit dans la batterie, comme dans l'app Zendure.",
           "max_soc": "La batterie ne se charge jamais au-dessus de ce niveau. Écrit dans la batterie, comme dans l'app Zendure.",
-          "members": "Batteries pilotées par ce groupe (2 à 4). Retirer une batterie lui rend le mode qu'elle avait avant d'entrer dans le groupe."
+          "members": "Batteries pilotées par ce groupe (2 à 4). Retirer une batterie lui rend le mode qu'elle avait avant d'entrer dans le groupe.",
+          "phase_sensor": "En triphasé seulement. Puissance (W) de la phase sur laquelle cette batterie est branchée, même signe que le capteur du compteur. L'écrêtage compare alors cette phase à la puissance maximale, qui vaut la limite d'une phase. Vide : le total du compteur est comparé, et les autres phases ne sont pas protégées."
         }
       }
     },
@@ -373,7 +375,8 @@
           "group": "Pilotée par le groupe",
           "charge_capped": "Charge plafonnée",
           "discharge_capped": "Décharge plafonnée",
-          "load_excluded": "Puissance non couverte"
+          "load_excluded": "Puissance non couverte",
+          "peak_shaving": "Écrêtage"
         }
       },
       "external_control": {
@@ -396,6 +399,9 @@
       },
       "calibration_time": {
         "name": "Durée de calibration"
+      },
+      "peak_shaving_energy": {
+        "name": "Énergie d'écrêtage"
       }
     },
     "number": {
@@ -461,6 +467,12 @@
             "name": "Ignoré : réglé par le groupe"
           }
         }
+      },
+      "peak_limit": {
+        "name": "Puissance maximale au compteur"
+      },
+      "peak_reserve": {
+        "name": "Réserve d'écrêtage"
       }
     },
     "select": {
@@ -532,6 +544,9 @@
     "switch": {
       "auto_tune": {
         "name": "Réglage automatique de la régulation"
+      },
+      "single_battery_low_power": {
+        "name": "Une seule batterie à faible puissance"
       }
     },
     "button": {

@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.8.0
+
+Écrêtage : quel que soit le mode, les batteries fournissent ce qui dépasse une puissance maximale au compteur. La maison peut souscrire une puissance plus petite sans coupure. Tout est désactivé par défaut : rien ne change à la mise à jour.
+
+### Nouveautés
+- **Puissance maximale au compteur** (`peak_limit`, 0 à 12 000 W, 0 = désactivé). Au-delà de cette puissance − 100 W, la consigne monte de l'excédent, dans tous les modes (arrêt et manuel compris) ; en charge réseau, la charge baisse d'abord. Retour à la consigne normale après 30 s sous la puissance maximale − 300 W. L'état de la régulation passe à `peak_shaving`. / Maximum power at the meter: the batteries supply the excess whatever the mode.
+- **Réserve d'écrêtage** (`peak_reserve`, 0 à 30 %) : les modes automatiques ne déchargent pas sous le minimum + la réserve ; seul l'écrêtage peut s'en servir. Attribut `peak_reserve_kwh`. / Peak shaving reserve.
+- **Énergie d'écrêtage** (`peak_shaving_energy`, kWh, total croissant, attribut `this_month`). / Peak shaving energy counter.
+- **Triphasé** : champ facultatif « Capteur de la phase de raccordement » (Configurer) ; l'écrêtage compare alors cette phase. Dans un groupe, chaque batterie écrête sa phase. / Optional connection phase sensor for three-phase homes.
+- **Limite de soutirage** ramenée à la puissance maximale si elle la dépasse, avec un message dans le journal ; la charge réseau vise 150 W sous le seuil. / The import limit is capped to the maximum power.
+- **Groupe : une seule batterie à faible puissance** (interrupteur, désactivé par défaut) : sous 300 W une seule batterie, toutes à partir de 500 W, au moins 150 s entre deux changements. / Group switch: single battery at low power.
+- **Chauffage des modules** : l'énergie prise pendant le chauffage n'est plus comptée comme charge ni dans les stocks ; elle reste dans l'énergie prise au réseau. / Module heating is no longer counted as charge.
+- **Carte** : bloc « Compteur » (puissance max., réserve d'écrêtage, énergie du mois) avec leurs boutons « i » ; « i » de la stratégie (usure en « Simultanée ») ; avertissement quand l'écrêtage suit le total du compteur. Les boutons « i » ont un libellé lisible par les lecteurs d'écran, un seul texte s'ouvre à la fois et se ferme d'un second appui ou d'un clic ailleurs. / Card: “Meter” block, strategy help, accessible single help bubble.
+
+### À savoir
+- Nouvelles clés d'interface, facultatives pour un pilote : `peak_limit`, `peak_reserve`, `peak_shaving_energy`, état `peak_shaving`. Aucune clé existante ne change. / New optional interface keys; nothing existing changes.
+- L'écrêtage passe avant le plafond de décharge et la puissance à ne pas couvrir : il protège le compteur. Les limites de la batterie restent respectées. / Peak shaving comes before the discharge cap and the power not to cover.
+
 ## v1.7.2
 
 ### Corrections

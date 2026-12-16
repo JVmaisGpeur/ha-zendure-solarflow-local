@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 import logging
 import time
@@ -43,6 +44,10 @@ _LOGGER = logging.getLogger(__name__)
 
 REDISPATCH_TOLERANCE = 50  # W : écart entre la part prévue et la consigne d'un membre
 STARTUP_GRACE = 90  # s : pas d'alerte pendant le démarrage (les batteries se chargent)
+# Z7 (v1.8.0) : une seule batterie pour les petites puissances
+SINGLE_ON_W = 300.0  # W : en dessous, une seule batterie
+SINGLE_OFF_W = 500.0  # W : à partir de là, toutes les batteries
+SINGLE_GAP_S = 150.0  # s minimum entre deux changements (sauf puissance hors de portée d'une seule)
 
 
 def group_members(entry: ConfigEntry) -> list[str]:
@@ -84,6 +89,15 @@ class ZendureGroupHub:
         self._redispatch_lock = asyncio.Lock()
         self._last_redispatch = 0.0
         self._issues: set[str] = set()
+        # v1.8.0 : réserve d'écrêtage (points de SOC) et parts minimales par phase,
+        # posées par le régulateur du groupe avant chaque commande
+        self.discharge_reserve: float = 0.0
+        self.part_floors: dict[str, float] | None = None
+        # Z7 : une seule batterie à faible puissance (interrupteur du groupe)
+        self.single_low_power = False
+        self.single_member: str | None = None
+        self._single_sign = 0
+        self._single_switch = -1e9
 
     # ------------------------------------------------------------ cycle de vie
     def start(self) -> None:
@@ -260,13 +274,15 @@ class ZendureGroupHub:
         order = [e for e in (self.config_entry.options.get(CONF_PRIORITY) or []) if e in self.member_ids]
         return order + [e for e in self.member_ids if e not in order]
 
-    def _members(self, charge_target: float | None = None, ignore_soc: bool = False) -> list[dsp.Member]:
+    def _members(
+        self, charge_target: float | None = None, ignore_soc: bool = False, reserve: float = 0.0
+    ) -> list[dsp.Member]:
         out = []
         for eid, c in self.active().items():
             soc = c.soc if c.soc is not None else 50.0
             can_charge = can_discharge = True
             if not ignore_soc:
-                can_discharge = soc > c.min_soc
+                can_discharge = soc > c.min_soc + max(0.0, reserve)
                 can_charge = soc < c.max_soc
                 if can_charge and charge_target is not None:
                     c.update_target_hold(charge_target)
@@ -292,11 +308,13 @@ class ZendureGroupHub:
         coords = self.active().values()
         return bool(coords) and all(c.fresh_since(t) for c in coords)
 
-    def feasible(self, watts: float, charge_target: float | None = None) -> tuple[float, str | None]:
+    def feasible(
+        self, watts: float, charge_target: float | None = None, reserve: float = 0.0
+    ) -> tuple[float, str | None]:
         if abs(watts) < 1e-9:
             return 0.0, None
         sign = 1 if watts > 0 else -1
-        members = self._members(charge_target)
+        members = self._members(charge_target, reserve=reserve)
         cap = dsp.capability(members, sign, self._circuits())
         if cap <= 0:
             if sign > 0:
@@ -320,7 +338,60 @@ class ZendureGroupHub:
         reg = self.regulator
         if reg is not None and reg.mode == "grid_charge":
             charge_target = reg.charge_target_soc
-        return dsp.dispatch(total, self._members(charge_target), self.strategy, self._priority(), self._circuits())
+        members = self._members(charge_target, reserve=self.discharge_reserve)
+        if self.part_floors:
+            # Écrêtage par phase : chaque batterie couvre d'abord sa phase (Z7 suspendu)
+            return dsp.dispatch(
+                total, members, self.strategy, self._priority(), self._circuits(), floors=self.part_floors
+            )
+        members = self._single_members(total, members)
+        return dsp.dispatch(total, members, self.strategy, self._priority(), self._circuits())
+
+    # ------------------------------------------------------------ Z7 : une seule batterie
+    def _single_members(self, total: float, members: list[dsp.Member]) -> list[dsp.Member]:
+        """Sous 300 W, une seule batterie travaille ; toutes à partir de 500 W.
+
+        Au moins 150 s entre deux changements, sauf si la puissance demandée dépasse ce que
+        la batterie seule peut faire. La batterie choisie est celle qui a le plus d'énergie
+        (décharge) ou le plus de place (charge) ; si elle ne peut plus, l'autre prend le relais."""
+        if not self.single_low_power or self.strategy == dsp.PRIORITY or len(members) < 2:
+            self.single_member = None
+            return members
+        if abs(total) < 1e-9:
+            return members
+        sign = 1 if total > 0 else -1
+        amount = abs(total)
+        now = time.monotonic()
+        able = {m.id: m for m in members if dsp._cap(m, sign) > 0}
+        if not able:
+            return members
+
+        def best() -> str:
+            def room(m: dsp.Member) -> float:
+                pts = (m.soc - m.min_soc) if sign > 0 else (m.max_soc - m.soc)
+                return pts / 100 * m.capacity
+
+            return max(able.values(), key=room).id
+
+        single = self.single_member
+        if single is not None and (sign != self._single_sign or single not in able):
+            single = best()  # autre sens, ou batterie à sa limite : relais immédiat
+        if single is None:
+            if amount < SINGLE_ON_W and now - self._single_switch >= SINGLE_GAP_S:
+                single = best()
+                self._single_switch = now
+        elif amount >= SINGLE_OFF_W and (
+            now - self._single_switch >= SINGLE_GAP_S or amount > dsp._cap(able[single], sign)
+        ):
+            single = None
+            self._single_switch = now
+        if single is not None and amount > dsp._cap(able[single], sign):
+            single = None  # hors de portée d'une seule batterie : toutes, tout de suite
+            self._single_switch = now
+        self.single_member, self._single_sign = single, sign
+        if single is None:
+            return members
+        return [m if m.id == single else replace(m, can_charge=False, can_discharge=False) for m in members]
 
     async def async_set_power(self, watts: float) -> None:
         """Répartit la consigne totale entre les batteries actives (G6, G7, G9, G12)."""

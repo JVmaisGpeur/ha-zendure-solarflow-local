@@ -58,6 +58,7 @@ La plupart des réglages ont une valeur par défaut qui convient. Chaque champ a
 | **Niveau de charge minimum / maximum** | Batterie seule. La batterie ne descend jamais sous le minimum et ne monte jamais au-dessus du maximum. Écrit dans la batterie, comme dans l'app Zendure. |
 | **Batteries du groupe** | Groupe seul. Retirer une batterie lui rend son mode d'avant. |
 | **Capteurs** | Les mêmes qu'à l'ajout. Inutiles sur une batterie membre d'un groupe : c'est le groupe qui régule. |
+| **Capteur de la phase de raccordement** | Batterie, triphasé seulement, facultatif. La puissance de la phase où la batterie est branchée : l'écrêtage compare alors cette phase à la puissance maximale. Voir [Écrêtage](#écrêtage-puissance-maximale-au-compteur). |
 
 **Section « Limites de puissance et capacité »** (batterie). Laisser vide = suivre la batterie.
 
@@ -96,6 +97,8 @@ La plupart des réglages ont une valeur par défaut qui convient. Chaque champ a
 | **Consigne de puissance** | Mode manuel : + fournit à la maison, − charge. La régler passe en mode manuel. |
 | **Limite de soutirage / SOC cible de charge** | Mode « Charge réseau ». Voir ci-dessous. |
 | **Plafond de charge / de décharge, Puissance à ne pas couvrir** | Sans effet tant qu'on ne les règle pas. Limitent la consigne sans changer de mode. Voir [Pilotage externe](#pilotage-externe). Dans la carte, ils n'apparaissent que lorsqu'ils ont un effet. |
+| **Puissance maximale au compteur / Réserve d'écrêtage** | 0 = désactivé (par défaut). Voir [Écrêtage](#écrêtage-puissance-maximale-au-compteur). Bloc « Compteur » de la carte. |
+| **Une seule batterie à faible puissance** (groupe) | Désactivé par défaut. Voir [Groupe de batteries](#groupe-de-batteries). |
 
 ## Modes de fonctionnement
 
@@ -137,6 +140,21 @@ Exemple : charge partielle à 80 % sans dépasser 6 kVA avec 10 % de marge.
 
 > Les `entity_id` dépendent du nom de l'appareil : vérifie-les dans **Paramètres → Entités**.
 
+## Écrêtage (puissance maximale au compteur)
+
+Avec une **puissance maximale au compteur** (`peak_limit`, W, 0 = désactivé), les batteries fournissent tout ce qui dépasse, **quel que soit le mode** : arrêt, manuel, modes intelligents, stocker le solaire, charge réseau. La maison peut ainsi souscrire une puissance plus petite sans coupure.
+
+- **Déclenchement** : dès que le soutirage dépasse la puissance maximale − 100 W, la consigne monte de l'excédent, dans la limite de la puissance de sortie et de l'énergie disponible. En charge réseau, la charge baisse d'abord, puis la batterie décharge si la maison seule dépasse encore.
+- **Retour** : après 30 s sous la puissance maximale − 300 W, le mode reprend sa consigne normale.
+- **Priorité** : l'écrêtage protège le compteur ; il passe avant le plafond de décharge et la puissance à ne pas couvrir. Les limites de la batterie (puissance, niveau minimum, circuit) restent respectées.
+- **Charge réseau** : la limite de soutirage ne peut pas dépasser la puissance maximale ; une valeur plus haute y est ramenée, avec un message dans le journal. La charge vise un peu en dessous (− 150 W) pour ne pas déclencher l'écrêtage.
+- **Réserve d'écrêtage** (`peak_reserve`, 0 à 30 %) : les modes automatiques ne déchargent pas sous le niveau minimum + la réserve ; seul l'écrêtage peut la vider, jusqu'au niveau minimum de la batterie. Exemple : minimum 5 %, réserve 8 % → la maison utilise la batterie jusqu'à 13 %, une pointe est encore couverte jusqu'à 5 %. L'attribut `peak_reserve_kwh` donne l'énergie réservée. `available_energy` ne change pas. Le mode manuel n'est pas concerné par la réserve.
+- **Triphasé** : une batterie ne fournit que sur sa phase. Avec le **capteur de la phase de raccordement** (Configurer), l'écrêtage compare cette phase à la puissance maximale, qui vaut alors la limite d'une phase. Sans lui, il compare le total du compteur, et la carte prévient que les autres phases ne sont pas protégées. Dans un groupe, chaque batterie écrête sa propre phase.
+- **Groupe** : le groupe répartit l'écrêtage selon sa stratégie ; une batterie membre suit le groupe.
+- **Suivi** : l'état de la régulation passe à `peak_shaving` ; le compteur `peak_shaving_energy` (kWh, total croissant, attribut `this_month`) cumule l'énergie fournie par l'écrêtage.
+
+> ⚠️ Comme la limite de soutirage, l'écrêtage réagit à la mesure du compteur : quelques secondes de dépassement restent possibles au démarrage d'un gros appareil. Le compteur tolère en général un court dépassement, mais garde de la marge.
+
 ## Groupe de batteries
 
 Plusieurs batteries sur le même compteur ne doivent pas réguler chacune de leur côté : elles se contrediraient. Un **groupe** réunit 2 à 4 batteries déjà ajoutées sous **un seul régulateur**, qui lit le compteur une fois et répartit la consigne. Les modèles peuvent être différents (par exemple 2400 AC et 2400 AC+).
@@ -156,6 +174,10 @@ Plusieurs batteries sur le même compteur ne doivent pas réguler chacune de leu
 | `simultaneous` (Simultanée) | Consigne répartie au prorata de la puissance max de chaque batterie |
 | `soc_balance` (Équilibrage des SOC, par défaut) | La plus pleine décharge davantage, la plus vide charge davantage : les SOC convergent |
 | `priority` (Priorité) | Ordre fixé dans les options : la première travaille seule jusqu'à sa limite (puissance ou SOC), puis la suivante prend le relais |
+
+En « Simultanée », deux batteries de même puissance reçoivent la même part : la plus petite fait plus de cycles et s'use un peu plus vite. L'écart reste faible face aux milliers de cycles d'une batterie LFP ; « Équilibrage des SOC » répartit selon la capacité.
+
+**Une seule batterie à faible puissance** (interrupteur du groupe, désactivé par défaut) : une batterie allumée consomme un peu même à très faible puissance. Sous 300 W demandés au groupe, une seule batterie travaille ; toutes à partir de 500 W. Au moins 150 s entre deux changements, sauf si la puissance dépasse ce que la batterie seule peut faire. La batterie choisie est celle qui a le plus d'énergie (décharge) ou le plus de place (charge) ; si elle arrive à sa limite, l'autre prend le relais. Sans effet avec la stratégie « Priorité » et pendant un écrêtage par phase. Le gain est faible (quelques watts évités pendant les heures de faible puissance).
 
 **Sécurité du répartiteur**
 - Jamais une batterie en charge pendant qu'une autre décharge.
@@ -242,10 +264,13 @@ Une batterie seule et un groupe exposent les mêmes entités de pilotage (**vers
 | `available_energy` / `missing_energy` | sensor | kWh | ✓ | ✓ |
 | `battery_power` | sensor | W, + charge, − décharge | ✓ | ✓ |
 | `max_charge_power` / `max_discharge_power` | sensor | W | ✓ | ✓ |
-| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded` (+ `group` sur un membre, `degraded` sur un groupe) | ✓ | ✓ |
+| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `peak_shaving` (+ `group` sur un membre, `degraded` sur un groupe) | ✓ | ✓ |
 | `external_control` | sensor (enum) | `active`, `inactive` ; attributs `controller`, `controlled_keys` | ✓ | ✓ |
 | `charge_power_limit` / `discharge_power_limit` | number | W, valeur maximale = sans plafond | ✓ | ✓ (total) |
 | `excluded_power` | number | W, 0 = sans effet | ✓ | ✓ |
+| `peak_limit` | number | W, 0 = écrêtage désactivé ; attribut `measured_on` (`phase` / `total`) | ✓ | ✓ |
+| `peak_reserve` | number | % ; attribut `peak_reserve_kwh` | ✓ | ✓ |
+| `peak_shaving_energy` | sensor | kWh, total croissant ; attribut `this_month` | ✓ | ✓ |
 | `calibrating` | binary_sensor | attribut `batteries` sur un groupe | ✓ (si `socStatus`) | ✓ |
 | `energy_charged_grid` / `energy_charged_solar` | sensor | kWh, total croissant ; attribut `last_24h` | ✓ | ✓ (somme) |
 | `stored_energy_grid` / `stored_energy_solar` | sensor | kWh dans la batterie ; attribut `initial_share` (%) sur `stored_energy_grid` | ✓ | ✓ (somme) |
@@ -317,9 +342,10 @@ Chaque kWh qui entre dans la batterie est attribué au réseau ou au solaire, à
 - **Stock de départ** : l'énergie déjà présente à l'installation, ou apportée par un module ajouté plus tard, est d'origine inconnue et comptée moitié réseau, moitié solaire. L'attribut `initial_share` (%) de `stored_energy_grid` dit quelle part de ce stock en vient encore.
 - **Groupe** : le soutirage du groupe est partagé entre ses batteries au prorata de leur puissance de charge ; les valeurs du groupe sont la somme de ses batteries.
 - **Usage par un pilote** : multiplier l'énergie réseau chargée par le prix du moment donne le coût de la charge ; faire suivre ce coût aux variations de `stored_energy_grid` donne un prix moyen du kWh stocké. Tout prix et toute décision restent chez le pilote. Pas de temps conseillé : le fil de l'eau ou les statistiques à 5 minutes (les statistiques horaires mélangent heures pleines et creuses quand les heures creuses commencent à la demi-heure).
+- **Chauffage des modules** (v1.8.0) : quand la batterie chauffe ses modules (`heatState`), l'énergie prise n'est comptée ni comme énergie chargée ni dans les stocks ; elle reste dans l'énergie prise au réseau (`energy_grid_input`).
 - Les valeurs sont gardées au redémarrage de Home Assistant.
 
-**Détection par un pilote** : par la présence des entités (appareil + `translation_key`), pas par le numéro de version. Les clés `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` et `stored_solar_share` ne changeront plus.
+**Détection par un pilote** : par la présence des entités (appareil + `translation_key`), pas par le numéro de version. Les clés `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` et `stored_solar_share` ne changeront plus. Les clés `peak_limit`, `peak_reserve`, `peak_shaving_energy` et l'état `peak_shaving` (v1.8.0) sont absentes avant la 1.8.0 : un pilote doit s'en passer si elles manquent. Il les règle par `number.set_value`, comme `import_limit`.
 
 ## Fonctionnement technique
 

@@ -17,6 +17,11 @@ Conventions de signe :
 | Charge réseau          | charge sur le réseau sans dépasser import_limit au compteur,  |
 |                        | jusqu'au SOC cible de charge (hystérésis 3 points)            |
 | Pilotée par le groupe  | batterie membre : ne commande rien, le groupe s'en charge     |
+
+Écrêtage (v1.8.0) : dans tous les modes (sauf batterie membre, c'est son groupe qui écrête),
+dès que le soutirage dépasse la puissance maximale au compteur − 100 W, la consigne monte
+de l'excédent (charge réduite d'abord, puis décharge). Retour à la consigne normale après
+30 s sous la puissance maximale − 300 W. La réserve d'écrêtage n'est utilisable que par lui.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ from .const import (
     CONF_IMPORT_LIMIT,
     CONF_INVERT_GRID,
     CONF_MIN_INTERVAL,
+    CONF_PHASE_SENSOR,
     CONF_SOLAR_SENSOR,
     CONF_TARGET,
     DEFAULT_CHARGE_TARGET_SOC,
@@ -72,6 +78,7 @@ from .const import (
     STATE_IMPORT_LIMITED,
     STATE_MANUAL,
     STATE_OFF,
+    STATE_PEAK_SHAVING,
     STATE_REGULATING,
     STATE_SENSOR_UNAVAILABLE,
 )
@@ -98,6 +105,12 @@ METER_WAIT_DEFAULT = 3.0  # s : temps de réponse supposé tant qu'il n'est pas 
 METER_WAIT_MAX = 6.0  # s
 METER_RETRY = 30.0  # s sans nouvelle mesure (ou 3 rythmes de compteur) : un seul nouvel essai
 IMPORT_LIMIT_MARGIN = 50.0  # W : en dessous de la charge max possible → limité par le soutirage
+# Écrêtage (v1.8.0)
+PEAK_MARGIN = 100.0  # W : l'écrêtage vise la puissance maximale − 100 W
+PEAK_RELEASE = 300.0  # W : retour à la consigne normale sous la puissance maximale − 300 W…
+PEAK_RELEASE_S = 30.0  # s : … pendant 30 s
+PEAK_GRID_CHARGE_MARGIN = 150.0  # W : la charge réseau vise un peu sous le seuil d'écrêtage
+PEAK_WATCH_MODES = (MODE_OFF, MODE_MANUAL)  # modes sans régulation : on surveille le compteur
 
 
 class ZendureRegulator:
@@ -122,6 +135,21 @@ class ZendureRegulator:
         self.discharge_power_limit: float | None = None
         self.excluded_power: float = 0.0
         self._manual_wanted: float | None = None  # consigne manuelle demandée (avant plafonds)
+        # Écrêtage (v1.8.0), réglables à chaud (entités peak_limit et peak_reserve)
+        self.phase_sensor: str | None = opts.get(CONF_PHASE_SENSOR) or None
+        self.peak_limit: float = 0.0  # W ; 0 = écrêtage désactivé
+        self.peak_reserve: float = 0.0  # points de SOC gardés pour l'écrêtage
+        self.peak_energy: float = 0.0  # kWh fournis par l'écrêtage (total croissant)
+        self.peak_month: str | None = None  # « AAAA-MM »
+        self.peak_month_energy: float = 0.0
+        self.shaving = False  # écrêtage en cours (jusqu'à 30 s de calme)
+        self.shaving_binding = False  # l'écrêtage change réellement la consigne
+        self._calm_since: float | None = None
+        self._peak_below = False
+        self._last_floor: float | None = None
+        self._shave_w = 0.0
+        self._shave_t: float | None = None
+        self._peak_unsubs: list[Callable[[], None]] = []
         self._last_run = 0.0
         self._last_cmd = 0.0
         self._last_dir = 0  # sens de la dernière commande (+1 / −1), 0 = aucune depuis le changement de mode
@@ -177,6 +205,211 @@ class ZendureRegulator:
     def regulating(self) -> bool:
         return self.mode in REGULATED_MODES
 
+    # ------------------------------------------------------------ écrêtage (v1.8.0)
+    def _member_phase_sensors(self) -> dict[str, tuple[str, object]]:
+        """Groupe : capteur de phase de chaque batterie active qui en a un."""
+        c = self.coordinator
+        if not getattr(c, "is_group", False):
+            return {}
+        out = {}
+        for eid, m in c.active().items():
+            ps = m.config_entry.options.get(CONF_PHASE_SENSOR)
+            if ps:
+                out[eid] = (ps, m)
+        return out
+
+    def peak_sensors(self) -> list[str]:
+        """Capteurs que l'écrêtage compare à la puissance maximale."""
+        members = self._member_phase_sensors()
+        if members:
+            return sorted({ps for ps, _ in members.values()})
+        if self.phase_sensor:
+            return [self.phase_sensor]
+        return [self.sensor] if self.sensor else []
+
+    @property
+    def peak_measured_on(self) -> str:
+        """« phase » si l'écrêtage suit la phase de raccordement, « total » sinon."""
+        return "phase" if (self._member_phase_sensors() or self.phase_sensor) else "total"
+
+    @property
+    def peak_enabled(self) -> bool:
+        return self.peak_limit > 0 and self.mode != MODE_GROUP and bool(self.sensor)
+
+    @property
+    def peak_watch(self) -> bool:
+        """Arrêt ou manuel avec écrêtage : on lit le compteur sans réguler."""
+        return self.peak_enabled and self.mode in PEAK_WATCH_MODES
+
+    def grid_charge_target(self) -> float:
+        """Soutirage visé en charge réseau : jamais au-dessus du seuil d'écrêtage."""
+        if self.peak_limit > 0:
+            return min(self.import_limit, self.peak_limit - PEAK_GRID_CHARGE_MARGIN)
+        return self.import_limit
+
+    def _clamp_import_limit(self) -> None:
+        if self.peak_limit > 0 and self.import_limit > self.peak_limit:
+            _LOGGER.warning(
+                "%s : limite de soutirage %.0f W ramenée à la puissance maximale au compteur (%.0f W)",
+                getattr(self.coordinator, "name", "Zendure"), self.import_limit, self.peak_limit,
+            )
+            self.import_limit = self.peak_limit
+
+    def _read_peak(self, entity_id: str) -> float | None:
+        value = self._read_power(entity_id)
+        if value is None:
+            return None
+        return -value if self.invert else value
+
+    def _peak_floor(self) -> float | None:
+        """Consigne minimale (W, + décharge) qui garde le soutirage sous la puissance maximale.
+
+        None : pas d'écrêtage en cours. Pour un groupe en triphasé, pose aussi la part
+        minimale de chaque batterie (sa phase)."""
+        c = self.coordinator
+        if getattr(c, "is_group", False):
+            c.part_floors = None
+        if not self.peak_enabled:
+            self.shaving = False
+            self._last_floor = None
+            return None
+        trigger = self.peak_limit - PEAK_MARGIN
+        release = self.peak_limit - PEAK_RELEASE
+        members = self._member_phase_sensors()
+        readings: dict[str, tuple[float, object]] = {}
+        if members:
+            for eid, (ps, m) in members.items():
+                r = self._read_peak(ps)
+                if r is not None:
+                    readings[eid] = (r, m)
+            values = [r for r, _ in readings.values()]
+        else:
+            r = self._read_peak(self.phase_sensor) if self.phase_sensor else self._read_grid()
+            values = [] if r is None else [r]
+        if not values:
+            self._last_floor = None
+            return None  # mesure absente : rien ne change (le mode garde sa règle)
+        worst = max(values) - trigger
+        if worst > 0:
+            self.shaving = True
+            self._calm_since = None
+        self._peak_below = max(values) < release
+        if not self.shaving:
+            self._last_floor = None
+            return None
+        usable = self._reading_usable(worst)
+
+        def step(err: float) -> float:
+            return err if usable and abs(err) >= self.deadband else 0.0
+
+        if readings:
+            floors = {eid: m.power_setpoint + step(r - trigger) for eid, (r, m) in readings.items()}
+            c.part_floors = floors
+            pos = [f for f in floors.values() if f > 0]
+            floor = sum(pos) if pos else None
+        else:
+            floor = c.power_setpoint + step(worst)
+        self._last_floor = floor
+        return floor
+
+    def _apply_floor(self, normal: float, floor: float | None, charge_target: float | None) -> tuple[float, bool]:
+        """Consigne finale : la normale, relevée par l'écrêtage si besoin (sans réserve ni plafonds)."""
+        c = self.coordinator
+        binding = False
+        if floor is not None:
+            f, _ = c.feasible(floor, charge_target)
+            if f > normal + 1e-6:
+                normal, binding = f, True
+        if getattr(c, "is_group", False):
+            if c.part_floors and self.shaving:
+                binding = True
+            c.discharge_reserve = 0.0 if binding else self.peak_reserve
+        return normal, binding
+
+    def _peak_track(self, binding: bool, final: float, normal: float) -> None:
+        """Compteur d'énergie d'écrêtage et fin de l'écrêtage après 30 s de calme."""
+        now = time.monotonic()
+        if self._shave_t is not None:
+            dt = now - self._shave_t
+            if 0 < dt <= 300 and self._shave_w > 0:
+                self._add_peak_energy(self._shave_w * dt / 3_600_000)
+        self._shave_t = now
+        self._shave_w = (max(0.0, final) - max(0.0, normal)) if binding else 0.0
+        self.shaving_binding = binding
+        if not self.shaving:
+            return
+        if self._peak_below or not binding:
+            if self._calm_since is None:
+                self._calm_since = now
+            elif now - self._calm_since >= PEAK_RELEASE_S:
+                self.shaving = False
+                self._calm_since = None
+                if getattr(self.coordinator, "is_group", False):
+                    self.coordinator.part_floors = None
+        else:
+            self._calm_since = None
+
+    def _add_peak_energy(self, kwh: float) -> None:
+        month = dt_util.now().strftime("%Y-%m")
+        if month != self.peak_month:
+            self.peak_month, self.peak_month_energy = month, 0.0
+        self.peak_energy += kwh
+        self.peak_month_energy += kwh
+
+    @property
+    def peak_month_kwh(self) -> float:
+        """Énergie d'écrêtage du mois en cours (0 si rien ce mois-ci)."""
+        if self.peak_month != dt_util.now().strftime("%Y-%m"):
+            return 0.0
+        return self.peak_month_energy
+
+    def _sync_peak_watch(self) -> None:
+        """Arrêt / manuel : écoute du compteur seulement quand l'écrêtage est réglé."""
+        want = self.peak_watch
+        if want and not self._peak_unsubs:
+            ids = list(dict.fromkeys([s for s in (self.sensor, *self.peak_sensors()) if s]))
+            self._peak_unsubs.append(async_track_state_change_event(self.hass, ids, self._on_event))
+            self._peak_unsubs.append(async_track_time_interval(self.hass, self._on_event, SAFETY_TICK))
+            self._schedule()
+        elif not want and self._peak_unsubs:
+            self._stop_peak_watch()
+            if self.mode == MODE_OFF and self.coordinator.power_setpoint != 0:
+                self.hass.async_create_task(self._send_locked(0))
+
+    def _stop_peak_watch(self) -> None:
+        for unsub in self._peak_unsubs:
+            unsub()
+        self._peak_unsubs.clear()
+        self.shaving = self.shaving_binding = False
+        self._calm_since = None
+
+    async def _send_locked(self, watts: float) -> None:
+        async with self._lock:
+            await self._send(watts)
+            self._notify()
+
+    async def _peak_only(self) -> None:
+        """Arrêt ou manuel : la consigne normale, relevée par l'écrêtage si besoin."""
+        c = self.coordinator
+        self.last_grid = self._read_grid()
+        floor = self._peak_floor()
+        sp = c.power_setpoint
+        if self.mode == MODE_OFF:
+            normal, state = 0.0, STATE_OFF
+        else:
+            wanted = self._manual_wanted if self._manual_wanted is not None else sp
+            normal, cap_state = self.apply_caps(wanted)
+            state = cap_state or STATE_MANUAL
+        was_binding = self.shaving_binding
+        new, binding = self._apply_floor(normal, floor, None)
+        self._peak_track(binding, new, normal)
+        self._set_state(STATE_PEAK_SHAVING if binding else state)
+        new = round(new / 10) * 10
+        # Manuel : la consigne n'est renvoyée que pour écrêter, ou pour revenir à la normale
+        if new != sp and (binding or was_binding or self.mode == MODE_OFF):
+            await self._send(new)
+        self._notify()
+
     # ------------------------------------------------------------ apprentissage
     async def async_load(self) -> None:
         data = await self._store.async_load()
@@ -200,7 +433,7 @@ class ZendureRegulator:
             self._save_later()
 
     def _target_for_mode(self) -> float:
-        return self.import_limit if self.mode == MODE_GRID_CHARGE else self._target
+        return self.grid_charge_target() if self.mode == MODE_GRID_CHARGE else self._target
 
     @callback
     def _on_grid(self, *_args) -> None:
@@ -256,7 +489,7 @@ class ZendureRegulator:
         Dans un mode automatique elle est mise au repos ; le mode est gardé et la régulation
         reprend au démarrage. Une consigne manuelle est un choix : elle reste en place."""
         self._unsub_stop = None
-        regulating = self.regulating
+        regulating = self.regulating or (self.mode == MODE_OFF and self.peak_watch)
         self._stopping = True
         self.stop()
         if not regulating:
@@ -292,12 +525,18 @@ class ZendureRegulator:
         self.mode = mode
         self._last_dir = 0
         self._manual_wanted = self.coordinator.power_setpoint if mode == MODE_MANUAL else None
+        self.shaving = self.shaving_binding = False
+        self._calm_since = None
+        if getattr(self.coordinator, "is_group", False):
+            self.coordinator.part_floors = None
         if mode == MODE_OFF:
             self._set_state(STATE_OFF)
             if apply:
                 await self._send(0)
+            self._sync_peak_watch()
         elif mode == MODE_MANUAL:
             self._set_state(STATE_MANUAL)
+            self._sync_peak_watch()
         elif mode == MODE_GROUP:
             # Batterie membre : son groupe la pilote, son propre régulateur ne commande plus rien
             self._set_state(STATE_GROUP)
@@ -307,6 +546,9 @@ class ZendureRegulator:
             self._unsubs.append(async_track_state_change_event(self.hass, [self.sensor], self._on_grid))
             if self.solar_sensor:
                 self._unsubs.append(async_track_state_change_event(self.hass, [self.solar_sensor], self._on_event))
+            phases = [s for s in self.peak_sensors() if s != self.sensor]
+            if phases:
+                self._unsubs.append(async_track_state_change_event(self.hass, phases, self._on_event))
             # … et à chaque nouvelle lecture de la batterie
             self._unsubs.append(self.coordinator.async_add_listener(self._schedule))
             self._unsubs.append(async_track_time_interval(self.hass, self._on_event, SAFETY_TICK))
@@ -320,6 +562,7 @@ class ZendureRegulator:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        self._stop_peak_watch()
         if self._pending:
             self._pending()
             self._pending = None
@@ -334,7 +577,7 @@ class ZendureRegulator:
     @callback
     def _schedule(self) -> None:
         """Lance un calcul tout de suite, ou dès que le délai minimum est écoulé."""
-        if not self.regulating or self.testing or self._stopping:
+        if not (self.regulating or self.peak_watch) or self.testing or self._stopping:
             return
         if self._lock.locked():
             self._rerun = True
@@ -408,7 +651,12 @@ class ZendureRegulator:
                     self.hass.loop.call_soon(self._schedule)
 
     async def _regulate_once(self) -> None:
-        if not self.regulating or self._stopping:
+        if self._stopping:
+            return
+        if self.peak_watch:
+            await self._peak_only()
+            return
+        if not self.regulating:
             return
         c = self.coordinator
         grid = self._read_grid()
@@ -420,6 +668,7 @@ class ZendureRegulator:
                 await self._send(0)
             self._notify()
             return
+        floor = self._peak_floor()
 
         mx = c.max_power
         charge_target = self.charge_target_soc if self.mode == MODE_GRID_CHARGE else None
@@ -429,7 +678,7 @@ class ZendureRegulator:
         if self.mode == MODE_SOLAR and solar is not None:
             # Stocker le solaire : on charge exactement ce que produisent les panneaux
             new = -max(0.0, min(solar, mx))
-            if abs(new - sp) < self.deadband:
+            if abs(new - sp) < self.deadband and floor is None:
                 await self._finish(sp, sp, charge_target, stable=True)
                 return
         else:
@@ -438,7 +687,7 @@ class ZendureRegulator:
             elif self.mode == MODE_SMART_DISCHARGE:
                 target, lo, hi = self._target, 0, mx
             elif self.mode == MODE_GRID_CHARGE:
-                target, lo, hi = self.import_limit, -mx, 0
+                target, lo, hi = self.grid_charge_target(), -mx, 0
             else:  # MODE_SMART_CHARGE, ou MODE_SOLAR sans capteur solaire
                 target, lo, hi = self._target, -mx, 0
 
@@ -447,10 +696,10 @@ class ZendureRegulator:
                 # Rien à corriger avec cette mesure ; les limites et plafonds restent appliqués.
                 # (Puissance à ne pas couvrir : elle dépend de la mesure, on attend aussi.)
                 held = max(lo, min(hi, sp))
-                if held == sp and self.excluded_power > 0:
+                if held == sp and self.excluded_power > 0 and floor is None:
                     self._notify()
                     return
-                await self._finish(held, sp, charge_target, stable=held == sp)
+                await self._finish(held, sp, charge_target, stable=held == sp, floor=floor)
                 return
             self._last_error = error
             trim = False
@@ -459,7 +708,7 @@ class ZendureRegulator:
                 # un écart réel (ex. 16 W soutirés en permanence) reste et sera corrigé.
                 self._err_avg = error if self._err_avg is None else self._err_avg + TRIM_ALPHA * (error - self._err_avg)
                 if abs(self._err_avg) < TRIM_MIN or time.monotonic() - self._last_cmd < self.trim_delay:
-                    await self._finish(sp, sp, charge_target, stable=True)
+                    await self._finish(sp, sp, charge_target, stable=True, floor=floor)
                     return
                 step = round(self._err_avg / 10) * 10 or (10 if self._err_avg > 0 else -10)
                 new = max(lo, min(hi, sp + step))
@@ -484,11 +733,11 @@ class ZendureRegulator:
                     new = max(lo, min(hi, sp + error + self.deadband / 2))
                 else:
                     new = max(lo, min(hi, sp + self.gain * error))
-            if not settled and (new - sp) * (sp - measured) > 0:
+            if not settled and (new - sp) * (sp - measured) > 0 and floor is None:
                 self._notify()
                 return
 
-        await self._finish(new, sp, charge_target)
+        await self._finish(new, sp, charge_target, floor=floor)
 
     # ------------------------------------------------------------ plafonds (v1.6.0)
     def house_consumption(self) -> float | None:
@@ -541,32 +790,49 @@ class ZendureRegulator:
         """Consigne manuelle : plafonds appliqués, la demande d'origine est retenue."""
         self._manual_wanted = float(watts)
         capped, cap_state = self.apply_caps(float(watts))
-        self._set_state(cap_state or STATE_MANUAL)
+        state = cap_state or STATE_MANUAL
+        if self.peak_watch and self.shaving and self._last_floor is not None:
+            # Écrêtage en cours : la nouvelle consigne ne doit pas relâcher la protection
+            capped, binding = self._apply_floor(capped, self._last_floor, None)
+            if binding:
+                state = STATE_PEAK_SHAVING
+        self._set_state(state)
         await self.coordinator.async_set_power(capped)
         self._notify()
 
     @callback
     def settings_changed(self) -> None:
         """Un réglage (plafond, limite…) a changé : prise en compte au cycle suivant."""
+        self._clamp_import_limit()
+        if self.mode in PEAK_WATCH_MODES:
+            self._sync_peak_watch()
         if self.mode == MODE_MANUAL and self._manual_wanted is not None:
             self.hass.async_create_task(self.async_set_manual(self._manual_wanted))
         else:
             self._schedule()
 
-    async def _finish(self, new: float, sp: float, charge_target: float | None, stable: bool = False) -> None:
+    async def _finish(
+        self, new: float, sp: float, charge_target: float | None, stable: bool = False, floor: float | None = None
+    ) -> None:
         """Applique les limites de la cible, choisit l'état, envoie si besoin."""
         c = self.coordinator
         wanted = new
-        new, reason = c.feasible(new, charge_target)
+        # Les modes normaux gardent la réserve d'écrêtage ; l'écrêtage, lui, peut s'en servir
+        new, reason = c.feasible(new, charge_target, reserve=self.peak_reserve)
         capped, cap_state = self.apply_caps(new)
         if cap_state and not reason:
             reason = cap_state
+        normal = capped
+        capped, binding = self._apply_floor(capped, floor, charge_target)
+        self._peak_track(binding, capped, normal)
+        if binding:
+            reason = STATE_PEAK_SHAVING
         new = round(capped / 10) * 10
         if reason:
             self._set_state(reason)
         elif self.mode == MODE_GRID_CHARGE:
             max_charge, _ = c.feasible(-1e9, charge_target)
-            limited = new > max_charge + IMPORT_LIMIT_MARGIN and (self.last_grid or 0) >= self.import_limit - self.deadband
+            limited = new > max_charge + IMPORT_LIMIT_MARGIN and (self.last_grid or 0) >= self.grid_charge_target() - self.deadband
             self._set_state(STATE_IMPORT_LIMITED if limited else STATE_GRID_CHARGING)
         else:
             self._set_state(STATE_REGULATING)

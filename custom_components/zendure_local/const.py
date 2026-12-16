@@ -17,6 +17,7 @@ CONF_DEADBAND = "deadband"
 CONF_MIN_INTERVAL = "min_interval"
 CONF_IMPORT_LIMIT = "import_limit"
 CONF_SOLAR_SENSOR = "solar_sensor"
+CONF_PHASE_SENSOR = "phase_sensor"  # v1.8.0 : phase de raccordement (triphasé), facultatif
 CONF_FAST_SCAN = "fast_scan_interval"
 CONF_MIN_SOC = "min_soc"
 CONF_MAX_SOC = "max_soc"
@@ -70,6 +71,8 @@ DEFAULT_FAST_SCAN = 2  # s : lecture de la batterie pendant la régulation
 DEFAULT_IMPORT_LIMIT = 6000  # W max au compteur pendant la « charge réseau »
 MAX_IMPORT_LIMIT = 36000
 DEFAULT_CHARGE_TARGET_SOC = 100  # %
+MAX_PEAK_LIMIT = 12000  # W : puissance maximale au compteur (écrêtage, v1.8.0)
+MAX_PEAK_RESERVE = 30  # % : réserve d'écrêtage
 CHARGE_TARGET_HYSTERESIS = 3  # points : reprise de la charge sous cible − 3
 
 # Modes de fonctionnement
@@ -107,6 +110,7 @@ STATE_DISCHARGE_CAPPED = "discharge_capped"  # plafond de décharge atteint
 STATE_LOAD_EXCLUDED = "load_excluded"  # décharge limitée par la puissance à ne pas couvrir
 STATE_DEGRADED = "degraded"  # groupe uniquement
 STATE_GROUP = "group"  # batterie membre pilotée par son groupe
+STATE_PEAK_SHAVING = "peak_shaving"  # v1.8.0 : les batteries écrêtent une pointe
 REGULATION_STATES = [
     STATE_OFF,
     STATE_MANUAL,
@@ -121,6 +125,7 @@ REGULATION_STATES = [
     STATE_CHARGE_CAPPED,
     STATE_DISCHARGE_CAPPED,
     STATE_LOAD_EXCLUDED,
+    STATE_PEAK_SHAVING,
 ]
 BATTERY_REGULATION_STATES = [*REGULATION_STATES, STATE_GROUP]
 GROUP_REGULATION_STATES = [*REGULATION_STATES, STATE_DEGRADED]

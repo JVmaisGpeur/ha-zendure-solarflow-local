@@ -10,12 +10,14 @@ Règles garanties :
 - G9 : la somme ne dépasse jamais ce que les batteries disponibles peuvent faire ;
 - le total arrondi à 10 W est entièrement réparti : le reste d'arrondi va aux batteries qui ont
   le plus grand reste, sans dépasser une limite ni un circuit ;
-- G12 : la somme des parts des batteries d'un même circuit ne dépasse jamais sa limite.
+- G12 : la somme des parts des batteries d'un même circuit ne dépasse jamais sa limite ;
+- Z5 (triphasé) : une batterie dont la phase dépasse la puissance maximale reçoit au moins
+  sa part d'écrêtage (`floors`), et ne charge pas au-delà de ce que sa phase permet.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 SIMULTANEOUS = "simultaneous"
 SOC_BALANCE = "soc_balance"
@@ -140,11 +142,16 @@ def dispatch(
     priority_order: list[str] | None = None,
     circuits: list[Circuit] | None = None,
     rounding: bool = True,
+    floors: dict[str, float] | None = None,
 ) -> dict[str, float]:
-    """Retourne la part de chaque batterie (W, + décharge, − charge)."""
+    """Retourne la part de chaque batterie (W, + décharge, − charge).
+
+    floors : part minimale (W, signée) de certaines batteries, pour l'écrêtage par phase."""
     result = {m.id: 0.0 for m in members}
     if not members or abs(total) < 1e-9:
         return result
+    if floors:
+        return _dispatch_floors(total, members, strategy, priority_order, circuits, rounding, floors)
     sign = 1 if total > 0 else -1
     amount = abs(total)
     circuits = [c for c in (circuits or []) if c.limit_for(sign) > 0 and c.members]
@@ -193,3 +200,43 @@ def dispatch(
     for i, v in parts.items():
         result[i] = sign * v
     return result
+
+
+def _dispatch_floors(
+    total: float,
+    members: list[Member],
+    strategy: str,
+    priority_order: list[str] | None,
+    circuits: list[Circuit] | None,
+    rounding: bool,
+    floors: dict[str, float],
+) -> dict[str, float]:
+    """Répartition avec une part minimale par batterie (écrêtage de sa phase)."""
+    if total < 0:
+        # Charge : une batterie ne charge pas plus que ce que sa phase permet encore
+        limited = [
+            replace(m, max_charge=min(m.max_charge, max(0.0, -floors[m.id]))) if m.id in floors else m
+            for m in members
+        ]
+        return dispatch(total, limited, strategy, priority_order, circuits, rounding)
+    pre = {m.id: min(max(0.0, floors.get(m.id, 0.0)), _cap(m, 1)) for m in members}
+    for c in circuits or []:
+        lim = c.limit_for(1)
+        ids = [i for i in pre if i in c.members]
+        used = sum(pre[i] for i in ids)
+        if lim > 0 and used > lim:
+            for i in ids:
+                pre[i] *= lim / used
+    if rounding:
+        pre = {i: int((v + 1e-6) // STEP) * STEP for i, v in pre.items()}
+    rest = total - sum(pre.values())
+    if rest <= 1e-9:
+        return pre
+    reduced = [replace(m, max_discharge=max(0.0, m.max_discharge - pre[m.id])) for m in members]
+    left = [
+        Circuit(c.members, max(1e-3, c.limit_for(1) - sum(pre[i] for i in pre if i in c.members)), c.charge_limit)
+        for c in circuits or []
+        if c.limit_for(1) > 0
+    ]
+    extra = dispatch(rest, reduced, strategy, priority_order, left, rounding)
+    return {m.id: pre[m.id] + extra.get(m.id, 0.0) for m in members}

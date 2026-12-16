@@ -285,6 +285,7 @@ async def async_setup_entry(
     common: list[SensorEntity] = [ZendureTargetSensor(coordinator, d) for d in TARGET_SENSORS]
     common += [ZendureProvenanceSensor(coordinator, d) for d in PROVENANCE_SENSORS]
     common.append(ZendureRegulationStateSensor(coordinator))
+    common.append(ZendurePeakEnergySensor(coordinator))
     common.append(ZendureExternalControlSensor(coordinator))
     common += [ZendureTuningSensor(coordinator, *d) for d in TUNING_SENSORS]
     if getattr(coordinator, "is_group", False):
@@ -365,6 +366,8 @@ class ZendureEnergySensor(ZendureEntity, RestoreSensor):
     def _sample(self) -> None:
         now = dt_util.utcnow()
         power = _num(self.coordinator.props.get(self._prop)) if self.coordinator.last_update_success else None
+        if self._prop == "outputPackPower" and self.coordinator.props.get("heatState"):
+            power = 0.0  # Z8 : modules en chauffe, ce n'est pas une charge
         if self._last_power is not None and self._last_time is not None:
             dt = (now - self._last_time).total_seconds()
             if 0 < dt <= self.MAX_GAP:
@@ -379,6 +382,51 @@ class ZendureEnergySensor(ZendureEntity, RestoreSensor):
     @property
     def native_value(self) -> float:
         return round(self._total, 3)
+
+
+class ZendurePeakEnergySensor(ZendureEntity, RestoreSensor):
+    """Z5 (v1.8.0) : énergie fournie par l'écrêtage (kWh, total croissant)."""
+
+    _attr_translation_key = "peak_shaving_energy"
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 2
+    _follow_regulator = True
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "peak_shaving_energy")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        reg = self.regulator
+        last = await self.async_get_last_sensor_data()
+        state = await self.async_get_last_state()
+        if reg is not None and last is not None:
+            restored = _num(last.native_value)
+            if restored is not None:
+                reg.peak_energy = restored
+            attrs = state.attributes if state is not None else {}
+            month = attrs.get("month")
+            this_month = _num(attrs.get("this_month"))
+            if month and this_month is not None:
+                reg.peak_month, reg.peak_month_energy = str(month), this_month
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> float | None:
+        reg = self.regulator
+        return None if reg is None else round(reg.peak_energy, 3)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        reg = self.regulator
+        if reg is None:
+            return None
+        return {"this_month": round(reg.peak_month_kwh, 3), "month": dt_util.now().strftime("%Y-%m")}
 
 
 class ZendureProvenanceSensor(ZendureEntity, SensorEntity):

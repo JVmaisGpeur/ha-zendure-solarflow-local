@@ -470,7 +470,7 @@ def _utcnow():
     return _dt.datetime.now(_dt.timezone.utc)
 
 
-_mod("homeassistant.util.dt", utcnow=_utcnow,
+_mod("homeassistant.util.dt", utcnow=_utcnow, now=_utcnow,
      parse_datetime=lambda s: __import__("datetime").datetime.fromisoformat(s) if s else None,
      as_utc=lambda d: d)
 

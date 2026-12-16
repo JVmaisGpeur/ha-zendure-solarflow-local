@@ -275,14 +275,17 @@ class ZendureCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Vrai si la batterie a été relue après l'instant t."""
         return self.last_read > t
 
-    def feasible(self, watts: float, charge_target: float | None = None) -> tuple[float, str | None]:
+    def feasible(
+        self, watts: float, charge_target: float | None = None, reserve: float = 0.0
+    ) -> tuple[float, str | None]:
         """Ramène une consigne dans ce que la batterie peut faire.
 
+        reserve : points de SOC gardés au-dessus du minimum (réserve d'écrêtage, v1.8.0).
         Retourne (consigne possible, raison si elle a été ramenée à 0).
         """
         soc = self.soc
         if watts > 0:
-            if soc is not None and soc <= self.min_soc:
+            if soc is not None and soc <= self.min_soc + max(0.0, reserve):
                 return 0.0, STATE_SOC_MIN
             return min(watts, self.max_discharge_power), None
         if watts < 0:

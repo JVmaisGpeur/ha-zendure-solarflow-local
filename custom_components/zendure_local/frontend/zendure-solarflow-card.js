@@ -12,9 +12,9 @@
  *   show_history: true    # courbe des dernières 24 h
  *   show_flow: true       # schéma des flux d'énergie
  */
-const CARD_VERSION = "1.7.0";
+const CARD_VERSION = "1.8.0";
 // Blocs qui ont un bouton « i » (charte de l'écosystème) ; chaque clé a son texte en français et en anglais
-const HELP_KEYS = ["battery", "hist", "members", "stats", "chips", "stock", "charged24", "flows", "control", "manual", "gridcharge", "soc"];
+const HELP_KEYS = ["battery", "hist", "members", "stats", "chips", "stock", "charged24", "flows", "control", "strategy", "manual", "gridcharge", "peaklimit", "peakreserve", "peakmonth", "soc"];
 const DOMAIN = "zendure_local";
 
 const I18N = {
@@ -47,6 +47,10 @@ const I18N = {
     statsTitle: "Statistiques",
     stockLbl: "Stock : {p} % solaire", estimated: "estimé",
     charged24Lbl: "Chargé sur 24 h : {g} réseau · {s} solaire",
+    info: "Explication",
+    meter: "Compteur", peakLimit: "Puissance max.", peakReserve: "Réserve d'écrêtage",
+    peakMonth: "Écrêtage : {e} ce mois-ci",
+    peakTotal: "Écrêtage mesuré sur le total du compteur : en triphasé, les autres phases ne sont pas protégées ; la phase de raccordement se règle dans Configurer.",
     help: {
       battery: "Le niveau de charge de la batterie (ou du groupe) et l'énergie qu'elle contient. L'étiquette en haut à droite dit si elle charge, décharge ou attend. Touche la batterie pour voir l'historique du niveau.",
       hist: "Le niveau de charge des 24 dernières heures, relu dans l'historique de Home Assistant.",
@@ -57,6 +61,10 @@ const I18N = {
       charged24: "L'énergie chargée ces 24 dernières heures, côté prise, selon son origine. Une charge pendant que la maison prend au réseau est comptée réseau, à hauteur de ce qui est pris.",
       flows: "Les échanges d'énergie en ce moment entre le réseau, le solaire, la batterie, la maison et les appareils choisis. Touche un cercle pour voir son historique.",
       control: "Le mode choisit le comportement de la batterie. Les modes intelligents suivent le compteur pour garder la maison près de 0 W : ils ont besoin d'un capteur de compteur.",
+      strategy: "Comment le groupe partage la puissance. Simultanée : chaque batterie selon sa puissance ; deux batteries de même puissance reçoivent la même part, donc la plus petite fait plus de cycles et s'use un peu plus vite (écart faible face aux milliers de cycles d'une batterie LFP). Équilibrage des SOC : selon la capacité et le niveau de chaque batterie, qui restent proches. Priorité : la première batterie de la liste d'abord.",
+      peaklimit: "Au-delà de cette puissance tirée du réseau, les batteries fournissent le reste, quel que soit le mode. Elle permet de souscrire une puissance plus petite sans coupure. 0 = désactivé.",
+      peakreserve: "Part de la batterie gardée pour les pointes : la maison ne s'en sert pas en temps normal, seul l'écrêtage peut la vider.",
+      peakmonth: "L'énergie que les batteries ont fournie pour rester sous la puissance maximale.",
       manual: "Une puissance fixe, en charge ou en décharge, envoyée à la batterie. Elle reste en place jusqu'au prochain changement.",
       gridcharge: "Charge sur le réseau sans dépasser la limite de soutirage au compteur, jusqu'au SOC cible de charge. Utile en heures creuses.",
       soc: "Le minimum protège la batterie : elle ne se décharge pas en dessous. Le maximum limite la charge. Ces deux niveaux sont enregistrés dans la batterie elle-même.",
@@ -91,6 +99,10 @@ const I18N = {
     statsTitle: "Statistics",
     stockLbl: "Stored energy: {p} % solar", estimated: "estimated",
     charged24Lbl: "Charged in 24 h: {g} grid · {s} solar",
+    info: "Explanation",
+    meter: "Meter", peakLimit: "Max. power", peakReserve: "Peak shaving reserve",
+    peakMonth: "Peak shaving: {e} this month",
+    peakTotal: "Peak shaving uses the meter total: on three-phase, the other phases are not protected. Set the connection phase in Configure.",
     help: {
       battery: "The charge level of the battery (or group) and the energy it holds. The label at the top right says whether it is charging, discharging or idle. Tap the battery to see the level history.",
       hist: "The charge level over the last 24 hours, read from the Home Assistant history.",
@@ -101,6 +113,10 @@ const I18N = {
       charged24: "The energy charged over the last 24 hours, at the plug, by origin. Charging while the house draws from the grid is counted as grid, up to what is drawn.",
       flows: "The energy flowing right now between the grid, solar, the battery, the house and the chosen devices. Tap a circle to see its history.",
       control: "The mode sets how the battery behaves. The smart modes follow the meter to keep the house near 0 W: they need a grid meter sensor.",
+      strategy: "How the group shares the power. Simultaneous: each battery by its power; two batteries of the same power get the same share, so the smaller one does more cycles and wears a little faster (a small gap next to the thousands of cycles of an LFP battery). SOC balancing: by each battery's capacity and level, which stay close. Priority: the first battery of the list first.",
+      peaklimit: "Above this power drawn from the grid, the batteries supply the rest, whatever the mode. It lets you subscribe to a lower power without tripping. 0 = off.",
+      peakreserve: "Share of the battery kept for peaks: the house does not use it normally, only peak shaving can empty it.",
+      peakmonth: "The energy the batteries supplied to stay below the maximum power.",
       manual: "A fixed power, charging or discharging, sent to the battery. It stays until the next change.",
       gridcharge: "Charges from the grid without exceeding the import limit at the meter, up to the charge target SOC. Useful during off-peak hours.",
       soc: "The minimum protects the battery: it does not discharge below it. The maximum limits charging. Both levels are stored in the battery itself.",
@@ -109,6 +125,9 @@ const I18N = {
 };
 
 const MODES = ["off", "manual", "smart", "smart_discharge", "smart_charge", "solar", "grid_charge"];
+// Champs numériques de la carte : [id du champ, clé de l'entité]
+const NUM_FIELDS = [["in-min", "min_soc"], ["in-max", "soc_set"], ["in-imp", "import_limit"], ["in-tgt", "charge_target_soc"],
+  ["in-peak", "peak_limit"], ["in-res", "peak_reserve"]];
 const STRATEGIES = ["simultaneous", "soc_balance", "priority"];
 const REGULATED = ["smart", "smart_discharge", "smart_charge", "solar", "grid_charge"];
 const COLORS = { grid: "#4a90d9", solar: "#ff9800", battery: "#26c6a8", home: "#4a90d9" };
@@ -243,6 +262,27 @@ class ZendureSolarflowCard extends HTMLElement {
     if (st.state === "load_excluded") return t.loadExcluded.replace("{w}", w("excluded_power")) + by("excluded_power");
     return this._fmt(st);
   }
+  // Bouton « i » : un seul texte ouvert à la fois
+  _setHelp(k) {
+    this._help = k;
+    this.shadowRoot.querySelectorAll(".help[data-for]").forEach((h) => h.classList.toggle("show", h.dataset.for === k));
+    this.shadowRoot.querySelectorAll(".ib[data-help]").forEach((b) => b.setAttribute("aria-expanded", String(b.dataset.help === k)));
+  }
+  // Bloc « Compteur » (v1.8.0) : puissance maximale, réserve d'écrêtage, énergie du mois
+  _renderPeak() {
+    const t = this._t, $ = this._$;
+    const lim = this._state("peak_limit");
+    $("peakbox").style.display = lim ? "" : "none";
+    if (!lim) return;
+    const ignored = lim.attributes?.ignored_by_group;
+    $("peak-ignored").textContent = ignored ? t.ignoredBy.replace("{g}", ignored) : "";
+    $("peakbox").classList.toggle("ignored", !!ignored);
+    const month = num(this._state("peak_shaving_energy")?.attributes?.this_month) || 0;
+    $("peak-line").style.display = month > 0 ? "" : "none";
+    $("peak-month").textContent = t.peakMonth.replace("{e}", `${month.toLocaleString(this._hass?.locale?.language || "en", { maximumFractionDigits: 1 })} kWh`);
+    const on = (num(lim.state) || 0) > 0 && !ignored;
+    $("peak-warn").textContent = on && lim.attributes?.measured_on === "total" ? t.peakTotal : "";
+  }
   // Plafonds et puissance non couverte : affichés seulement quand ils ont un effet
   _renderCaps() {
     const t = this._t, box = this._$("caps");
@@ -373,8 +413,8 @@ class ZendureSolarflowCard extends HTMLElement {
     const consumers = (cfg.consumers || []).slice(0, 5).map((c) => (typeof c === "string" ? { entity: c } : c));
     this._consumers = consumers;
     // Bouton « i » et son texte (affiché au clic)
-    const ib = (k) => `<button class="ib" data-help="${k}" title="i">i</button>`;
-    const hp = (k) => `<div class="help" data-for="${k}">${t.help[k]}</div>`;
+    const ib = (k) => `<button class="ib" data-help="${k}" title="${t.info}" aria-label="${t.info}" aria-expanded="false">i</button>`;
+    const hp = (k) => `<div class="help" data-for="${k}" role="note">${t.help[k]}</div>`;
 
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
@@ -474,7 +514,8 @@ class ZendureSolarflowCard extends HTMLElement {
           <div class="hint" id="hint"></div>
           <div class="caps" id="caps"></div>
           <div class="note" id="member-note"></div>
-          <div class="slabel" id="strat-label">${t.strategy}</div>
+          <div class="slabel" id="strat-label">${t.strategy}${ib("strategy")}</div>
+          <div id="strat-help">${hp("strategy")}</div>
           <div class="selwrap" id="strat-wrap">
             <select id="strategy">${STRATEGIES.map((m) => `<option value="${m}">${t.strategies[m]}</option>`).join("")}</select>
             <ha-icon icon="mdi:menu-down"></ha-icon>
@@ -505,6 +546,22 @@ class ZendureSolarflowCard extends HTMLElement {
               <label class="socin"><span>${t.chargeTarget}</span>
                 <div class="field"><input type="number" id="in-tgt" inputmode="numeric" step="1" min="0" max="100" /><em>%</em></div></label>
             </div>
+          </div>
+          <div class="socbox" id="peakbox">
+            <div class="crow">
+              <div class="cicon"><ha-icon icon="mdi:transmission-tower"></ha-icon></div>
+              <div><div class="ctitle">${t.meter}</div><div class="csub warn" id="peak-ignored"></div></div>
+            </div>
+            <div class="socgrid">
+              <label class="socin"><span>${t.peakLimit}${ib("peaklimit")}</span>
+                <div class="field"><input type="number" id="in-peak" inputmode="numeric" step="100" min="0" /><em>W</em></div></label>
+              <label class="socin"><span>${t.peakReserve}${ib("peakreserve")}</span>
+                <div class="field"><input type="number" id="in-res" inputmode="numeric" step="1" min="0" max="30" /><em>%</em></div></label>
+            </div>
+            ${hp("peaklimit")}${hp("peakreserve")}
+            <div class="pl" id="peak-line"><span id="peak-month"></span>${ib("peakmonth")}</div>
+            ${hp("peakmonth")}
+            <div class="csub warn" id="peak-warn"></div>
           </div>
           <div class="socbox" id="socbox">
             <div class="crow">
@@ -570,8 +627,8 @@ class ZendureSolarflowCard extends HTMLElement {
       this._hass.callService("select", "select_option", { entity_id: this._ents.strategy, option: ev.target.value });
     });
 
-    // SOC min / max, limite de soutirage, SOC cible : envoi à la validation (Entrée ou sortie du champ)
-    for (const [id, key] of [["in-min", "min_soc"], ["in-max", "soc_set"], ["in-imp", "import_limit"], ["in-tgt", "charge_target_soc"]]) {
+    // SOC min / max, limite de soutirage, SOC cible, écrêtage : envoi à la validation (Entrée ou sortie du champ)
+    for (const [id, key] of NUM_FIELDS) {
       const input = $(id);
       input.addEventListener("focus", () => (this._editing = id));
       input.addEventListener("blur", () => (this._editing = null));
@@ -596,9 +653,13 @@ class ZendureSolarflowCard extends HTMLElement {
       this._helpBound = true;
       this.shadowRoot.addEventListener("click", (ev) => {
         const b = ev.target.closest?.(".ib");
-        if (!b) return;
+        if (!b) {
+          if (!ev.target.closest?.(".help")) this._setHelp(null);
+          return;
+        }
         ev.stopPropagation();
-        this.shadowRoot.querySelector(`.help[data-for="${b.dataset.help}"]`)?.classList.toggle("show");
+        ev.preventDefault(); // dans un libellé de champ : pas de saisie
+        this._setHelp(this._help === b.dataset.help ? null : b.dataset.help);
       });
     }
     $("calib-i").addEventListener("click", (ev) => { ev.stopPropagation(); $("calib-help").classList.toggle("show"); });
@@ -827,7 +888,7 @@ class ZendureSolarflowCard extends HTMLElement {
     if (member) $("mode-sub").textContent = t.pilotedBy.replace("{g}", groupName);
     $("member-note").classList.remove("show");
     // Stratégie (groupe)
-    $("strat-wrap").style.display = $("strat-label").style.display = this._isGroup ? "" : "none";
+    $("strat-wrap").style.display = $("strat-label").style.display = $("strat-help").style.display = this._isGroup ? "" : "none";
     if (this._isGroup && this.shadowRoot.activeElement !== $("strategy")) $("strategy").value = this._state("strategy")?.state;
     // Charge réseau (Z1, Z4) ; réglages ignorés sur une batterie membre (G3 bis)
     $("gcbox").style.display = this._ents.import_limit ? "" : "none";
@@ -835,8 +896,9 @@ class ZendureSolarflowCard extends HTMLElement {
     $("gc-ignored").textContent = ignored ? t.ignoredBy.replace("{g}", ignored) : "";
     $("gcbox").classList.toggle("ignored", !!ignored);
     $("socbox").style.display = this._ents.min_soc ? "" : "none";
+    this._renderPeak();
     if (sel?.attributes?.capteur_reseau) $("hint").classList.remove("show");
-    for (const [id, key] of [["in-min", "min_soc"], ["in-max", "soc_set"], ["in-imp", "import_limit"], ["in-tgt", "charge_target_soc"]]) {
+    for (const [id, key] of NUM_FIELDS) {
       const st = this._state(key), input = $(id);
       input.disabled = !st || st.state === "unavailable";
       if (st) {
@@ -907,7 +969,8 @@ class ZendureSolarflowCard extends HTMLElement {
         <div class="mpow">${p === null ? "—" : (p > 5 ? "↓ " : p < -5 ? "↑ " : "") + fmtW(p)}</div>
         <div class="mstate">${state}${range}</div></div>`;
     });
-    const html = `<div class="mhead"><span>${t.batteries}<button class="ib" data-help="members" title="i">i</button></span><b>${t.activeBatteries} : ${this._val("active_batteries") ?? "—"} / ${list.length}</b></div>${rows.join("")}`;
+    const open = this._help === "members";
+    const html = `<div class="mhead"><span>${t.batteries}<button class="ib" data-help="members" title="${t.info}" aria-label="${t.info}" aria-expanded="${open}">i</button></span><b>${t.activeBatteries} : ${this._val("active_batteries") ?? "—"} / ${list.length}</b></div>${rows.join("")}`;
     if (html !== this._membersHtml) {
       this._membersHtml = html;
       box.innerHTML = html;

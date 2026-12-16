@@ -81,7 +81,10 @@ class ProvenanceKeeper:
     def _on_update(self) -> None:
         c = self.coordinator
         t = now_ts()
-        if c.available:
+        if c.available and c.props.get("heatState"):
+            # Z8 : modules en chauffe, l'énergie prise ne va pas dans le stock
+            self.state.sample(t, 0, None, 0, 0, c.soc, c.usable_capacity)
+        elif c.available:
             p = c.props
             self.state.sample(
                 t,

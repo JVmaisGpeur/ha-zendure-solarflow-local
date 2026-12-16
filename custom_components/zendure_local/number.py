@@ -17,6 +17,8 @@ from .const import (
     AC_MODE_DISCHARGE,
     MAX_EXCLUDED_POWER,
     MAX_IMPORT_LIMIT,
+    MAX_PEAK_LIMIT,
+    MAX_PEAK_RESERVE,
     MODE_GROUP,
     MODE_MANUAL,
 )
@@ -35,6 +37,8 @@ async def async_setup_entry(
         ZendureChargePowerLimit(c),
         ZendureDischargePowerLimit(c),
         ZendureExcludedPower(c),
+        ZendurePeakLimit(c),
+        ZendurePeakReserve(c),
     ]
     if not getattr(c, "is_group", False):
         entities += [
@@ -152,6 +156,59 @@ class ZendureChargeTargetSoc(_RegulatorSetting):
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "charge_target_soc")
+
+
+class ZendurePeakLimit(_RegulatorSetting):
+    """Z5 (v1.8.0) : puissance maximale au compteur ; au-delà, les batteries écrêtent. 0 = désactivé."""
+
+    _attr_translation_key = "peak_limit"
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_device_class = NumberDeviceClass.POWER
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_PEAK_LIMIT
+    _attr_native_step = 100
+    _reg_attr = "peak_limit"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "peak_limit")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.regulator.peak_limit:
+            self.regulator.settings_changed()  # écoute du compteur dès le démarrage
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        attrs = dict(super().extra_state_attributes or {})
+        reg = self.regulator
+        if reg is not None:
+            # « phase » : la phase de raccordement est suivie ; « total » : le compteur entier
+            attrs["measured_on"] = reg.peak_measured_on
+            attrs["shaving"] = reg.shaving_binding
+        return attrs or None
+
+
+class ZendurePeakReserve(_RegulatorSetting):
+    """Z6 (v1.8.0) : part de la batterie que seul l'écrêtage peut utiliser."""
+
+    _attr_translation_key = "peak_reserve"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_PEAK_RESERVE
+    _attr_native_step = 1
+    _reg_attr = "peak_reserve"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "peak_reserve")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        attrs = dict(super().extra_state_attributes or {})
+        reg = self.regulator
+        cap = getattr(self.coordinator, "usable_capacity", None)
+        if reg is not None and cap:
+            attrs["peak_reserve_kwh"] = round(reg.peak_reserve / 100 * cap, 2)
+        return attrs or None
 
 
 class _PilotableSetting(_RegulatorSetting):

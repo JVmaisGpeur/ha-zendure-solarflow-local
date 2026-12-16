@@ -229,3 +229,66 @@ async def test_arret_home_assistant(hass: HomeAssistant) -> None:
     assert consignes[-1]["outputLimit"] == 0 and consignes[-1]["inputLimit"] == 0, WRITES
     assert hass.states.get(mode).state == "smart"
     await _tout_decharger(hass)
+
+
+async def test_ecretage(hass: HomeAssistant) -> None:
+    """v1.8.0 : en mode arrêt, une pointe au-delà de la puissance maximale fait décharger."""
+    _capteurs_fictifs(hass)
+    hass.states.async_set("sensor.phase_2", "300", {"device_class": "power", "unit_of_measurement": "W"})
+    entry = await _ajouter_batterie(hass, "192.0.2.10")
+    opts = hass.config_entries.options
+    r = _ecran(await opts.async_init(entry.entry_id), "init")
+    assert "phase_sensor" in {str(k) for k in r["data_schema"].schema}
+    r = await opts.async_configure(r["flow_id"], {
+        "min_soc": 10, "max_soc": 100, "grid_sensor": "sensor.puissance_reseau", "invert_grid": False,
+        "phase_sensor": "sensor.phase_2", "limits": {}, "advanced": {}})
+    assert r["type"] is FlowResultType.CREATE_ENTRY, r
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_get_entry(entry.entry_id)
+    assert entry.options["phase_sensor"] == "sensor.phase_2"
+
+    ents = _entites(hass, entry)
+    mode = next(e for u, e in ents.items() if u.endswith("operating_mode"))
+    limite = next(e for u, e in ents.items() if u.endswith("_peak_limit"))
+    reserve = next(e for u, e in ents.items() if u.endswith("_peak_reserve"))
+    energie = next(e for u, e in ents.items() if u.endswith("_peak_shaving_energy"))
+    etat = next(e for u, e in ents.items() if u.endswith("_regulation_state"))
+    await hass.services.async_call("select", "select_option", {"entity_id": mode, "option": "off"}, blocking=True)
+    await hass.services.async_call("number", "set_value", {"entity_id": limite, "value": 3000}, blocking=True)
+    await hass.services.async_call("number", "set_value", {"entity_id": reserve, "value": 8}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(limite).attributes["measured_on"] == "phase"
+    assert hass.states.get(reserve).attributes["peak_reserve_kwh"] == 0.19  # 8 % de 2,4 kWh
+    WRITES.clear()
+    hass.states.async_set("sensor.phase_2", "4000", {"device_class": "power", "unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    consignes = [p for _, p in WRITES if "outputLimit" in p]
+    assert consignes and consignes[-1]["outputLimit"] == 1100, WRITES
+    assert hass.states.get(etat).state == "peak_shaving"
+    assert hass.states.get(energie) is not None
+    await _tout_decharger(hass)
+
+
+async def test_groupe_une_seule_batterie(hass: HomeAssistant) -> None:
+    """v1.8.0 : interrupteur du groupe « Une seule batterie à faible puissance », désactivé par défaut."""
+    _capteurs_fictifs(hass)
+    b1 = await _ajouter_batterie(hass, "192.0.2.10")
+    b2 = await _ajouter_batterie(hass, "192.0.2.11")
+    flow = hass.config_entries.flow
+    r = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    r = _ecran(await flow.async_configure(r["flow_id"], {"next_step_id": "group"}), "group")
+    r = await flow.async_configure(r["flow_id"], {"name": "Batteries", "members": [b1.entry_id, b2.entry_id]})
+    if r["type"] is FlowResultType.MENU:
+        r = await flow.async_configure(r["flow_id"], {"next_step_id": "circuit_separate"})
+    if r["type"] is FlowResultType.FORM and r.get("step_id") == "sensors":
+        r = await flow.async_configure(r["flow_id"], {"grid_sensor": "sensor.puissance_reseau", "invert_grid": False})
+    assert r["type"] is FlowResultType.CREATE_ENTRY, r
+    await hass.async_block_till_done()
+    group = r["result"]
+    ents = _entites(hass, group)
+    switch = next(e for u, e in ents.items() if u.endswith("_single_battery_low_power"))
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert hass.states.get(switch).state == "on"
+    assert group.runtime_data.single_low_power is True
+    await _tout_decharger(hass)

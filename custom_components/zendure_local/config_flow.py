@@ -55,6 +55,7 @@ from .const import (
     CONF_NAME,
     CONF_PRIORITY,
     CONF_SCAN_INTERVAL,
+    CONF_PHASE_SENSOR,
     CONF_SOLAR_SENSOR,
     CONF_TARGET,
     CONF_USE_RAM,
@@ -466,8 +467,8 @@ class ZendureOptionsFlow(OptionsFlow):
             # Les niveaux de charge vont dans la batterie, pas dans les options
             min_soc, max_soc = data.pop(CONF_MIN_SOC, None), data.pop(CONF_MAX_SOC, None)
             data.pop(CONF_MAX_POWER, None)  # ancienne option unique, remplacée
-            # Vide = valeur de l'app Zendure / pas de limite / capacité calculée
-            for key in (CONF_MAX_CHARGE_POWER, CONF_MAX_DISCHARGE_POWER, CONF_CIRCUIT_LIMIT, CONF_CAPACITY):
+            # Vide = valeur de l'app Zendure / pas de limite / capacité calculée / pas de phase
+            for key in (CONF_MAX_CHARGE_POWER, CONF_MAX_DISCHARGE_POWER, CONF_CIRCUIT_LIMIT, CONF_CAPACITY, CONF_PHASE_SENSOR):
                 if not data.get(key):
                     data.pop(key, None)
             if coordinator is not None:
@@ -498,6 +499,11 @@ class ZendureOptionsFlow(OptionsFlow):
                 selector.NumberSelectorConfig(min=70, max=100, step=1, unit_of_measurement="%", mode="box")
             )
         main.update(_sensor_fields(opts))
+        # v1.8.0 : phase de raccordement (triphasé), pour l'écrêtage de cette phase
+        main[vol.Optional(CONF_PHASE_SENSOR, description={"suggested_value": opts.get(CONF_PHASE_SENSOR)})] = (
+            _power_sensor()
+        )
+
         def _power_opt(key: str):
             # 3000 W était la valeur par défaut des versions précédentes : vide = app Zendure
             v = opts.get(key, opts.get(CONF_MAX_POWER))

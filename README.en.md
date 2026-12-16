@@ -58,6 +58,7 @@ Most settings have a default that suits. Each field also has a short explanation
 | **Minimum / maximum charge level** | Single battery. The battery never goes below the minimum nor above the maximum. Written to the battery, as in the Zendure app. |
 | **Group batteries** | Group only. Removing a battery gives it back its previous mode. |
 | **Sensors** | Same as when adding. Not needed on a group member: the group regulates. |
+| **Connection phase sensor** | Battery, three-phase only, optional. The power of the phase the battery is plugged into: peak shaving then compares this phase with the maximum power. See [Peak shaving](#peak-shaving-maximum-power-at-the-meter). |
 
 **“Power limits and capacity” section** (battery). Empty = follow the battery.
 
@@ -96,6 +97,8 @@ Most settings have a default that suits. Each field also has a short explanation
 | **Power setpoint** | Manual mode: + supplies the home, − charges. Setting it switches to manual mode. |
 | **Import limit / Charge target SOC** | “Grid charge” mode. See below. |
 | **Charge / discharge power cap, Power not to cover** | No effect until set. They limit the setpoint without changing mode. See [External control](#external-control). In the card, they only appear when they have an effect. |
+| **Maximum power at the meter / Peak shaving reserve** | 0 = off (default). See [Peak shaving](#peak-shaving-maximum-power-at-the-meter). “Meter” block of the card. |
+| **Single battery at low power** (group) | Off by default. See [Battery group](#battery-group). |
 
 ## Operating modes
 
@@ -137,6 +140,21 @@ Example: partial charge to 80 % without exceeding 6 kVA, with a 10 % margin.
 
 > `entity_id`s depend on the device name: check them in **Settings → Entities**.
 
+## Peak shaving (maximum power at the meter)
+
+With a **maximum power at the meter** (`peak_limit`, W, 0 = off), the batteries supply everything above it, **whatever the mode**: off, manual, smart modes, store solar, grid charge. The home can then subscribe to a lower power without tripping.
+
+- **Trigger**: as soon as the grid import exceeds the maximum power − 100 W, the setpoint rises by the excess, within the output power and the available energy. In grid charge, charging drops first, then the battery discharges if the home alone still exceeds it.
+- **Return**: after 30 s below the maximum power − 300 W, the mode resumes its normal setpoint.
+- **Priority**: peak shaving protects the meter; it comes before the discharge cap and the power not to cover. The battery limits (power, minimum level, circuit) are still respected.
+- **Grid charge**: the import limit cannot exceed the maximum power; a higher value is brought back to it, with a log message. Charging aims slightly below (− 150 W) so as not to trigger peak shaving.
+- **Peak shaving reserve** (`peak_reserve`, 0 to 30 %): the automatic modes do not discharge below the minimum level + the reserve; only peak shaving can use it, down to the battery's minimum level. Example: minimum 5 %, reserve 8 % → the home uses the battery down to 13 %, a peak is still covered down to 5 %. The `peak_reserve_kwh` attribute gives the reserved energy. `available_energy` is unchanged. Manual mode is not affected by the reserve.
+- **Three-phase**: a battery only supplies its own phase. With the **connection phase sensor** (Configure), peak shaving compares this phase with the maximum power, which is then the limit of one phase. Without it, the meter total is compared and the card warns that the other phases are not protected. In a group, each battery shaves its own phase.
+- **Group**: the group shares peak shaving according to its strategy; a member battery follows the group.
+- **Tracking**: the regulation state becomes `peak_shaving`; the `peak_shaving_energy` counter (kWh, total increasing, `this_month` attribute) adds up the energy supplied by peak shaving.
+
+> ⚠️ Like the import limit, peak shaving reacts to the meter reading: a few seconds above the limit remain possible when a big appliance starts. Meters usually tolerate a short overrun, but keep a margin.
+
 ## Battery group
 
 Several batteries on the same meter must not regulate on their own: they would fight each other. A **group** brings 2 to 4 already added batteries under **a single regulator**, which reads the meter once and splits the setpoint. Models may differ (e.g. 2400 AC and 2400 AC+).
@@ -156,6 +174,10 @@ Several batteries on the same meter must not regulate on their own: they would f
 | `simultaneous` | Setpoint split in proportion to each battery's maximum power |
 | `soc_balance` (default) | The fullest discharges more, the emptiest charges more: SOCs converge |
 | `priority` | Order set in the options: the first battery works alone up to its limit (power or SOC), then the next one takes over |
+
+In “Simultaneous”, two batteries of the same power get the same share: the smaller one does more cycles and wears a little faster. The gap stays small next to the thousands of cycles of an LFP battery; “SOC balance” shares by capacity.
+
+**Single battery at low power** (group switch, off by default): a battery that is on uses a little energy even at very low power. Below 300 W asked of the group, only one battery works; all of them from 500 W. At least 150 s between two switches, unless the power exceeds what one battery can do. The chosen battery is the one with the most energy (discharging) or the most room (charging); if it reaches its limit, the other takes over. No effect with the “Priority” strategy or during per-phase peak shaving. The gain is small (a few watts saved during low-power hours).
 
 **Dispatcher safety**
 - Never one battery charging while another discharges.
@@ -242,10 +264,13 @@ A single battery and a group expose the same control entities (**interface versi
 | `available_energy` / `missing_energy` | sensor | kWh | ✓ | ✓ |
 | `battery_power` | sensor | W, + charge, − discharge | ✓ | ✓ |
 | `max_charge_power` / `max_discharge_power` | sensor | W | ✓ | ✓ |
-| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded` (+ `group` on a member, `degraded` on a group) | ✓ | ✓ |
+| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `peak_shaving` (+ `group` on a member, `degraded` on a group) | ✓ | ✓ |
 | `external_control` | sensor (enum) | `active`, `inactive` ; attributs `controller`, `controlled_keys` | ✓ | ✓ |
 | `charge_power_limit` / `discharge_power_limit` | number | W, maximum value = no cap | ✓ | ✓ (total) |
 | `excluded_power` | number | W, 0 = no effect | ✓ | ✓ |
+| `peak_limit` | number | W, 0 = peak shaving off; attribute `measured_on` (`phase` / `total`) | ✓ | ✓ |
+| `peak_reserve` | number | %; attribute `peak_reserve_kwh` | ✓ | ✓ |
+| `peak_shaving_energy` | sensor | kWh, total increasing; attribute `this_month` | ✓ | ✓ |
 | `calibrating` | binary_sensor | `batteries` attribute on a group | ✓ (if `socStatus`) | ✓ |
 | `energy_charged_grid` / `energy_charged_solar` | sensor | kWh, total increasing; `last_24h` attribute | ✓ | ✓ (sum) |
 | `stored_energy_grid` / `stored_energy_solar` | sensor | kWh in the battery; `initial_share` attribute (%) on `stored_energy_grid` | ✓ | ✓ (sum) |
@@ -257,7 +282,7 @@ Rules:
 - An unknown enum value must be treated as “not handled”.
 - Renaming or removing anything in this table, or changing a unit or sign, requires a major version (2.0.0), announced one version ahead in the CHANGELOG.
 - Diagnostic sensors, options and attributes are not part of the interface.
-- **Key language**: this interface uses English keys, while the ha-tarifs-electricite integration keeps French keys (already published). This is deliberate and must not be “fixed” without a major version.
+- **Key language**: this interface uses English keys, while some other energy integrations use French keys. This is deliberate and must not be “fixed” without a major version.
 
 Usage example: an external controller (an integration or an automation taking tariffs and solar forecast into account) schedules an off-peak charge with `import_limit`, `charge_target_soc` and `operating_mode` = `grid_charge`. The integration simply applies the latest command received, whoever sent it.
 
@@ -317,9 +342,10 @@ Each kWh that goes into the battery is attributed to the grid or to solar, at ea
 - **Initial stock**: the energy already there at installation, or brought by a module added later, has an unknown origin and is counted half grid, half solar. The `initial_share` attribute (%) of `stored_energy_grid` tells how much of that stock still comes from it.
 - **Group**: the group's grid import is shared between its batteries in proportion to their charging power; the group values are the sum of its batteries.
 - **Use by a controller**: multiplying the grid energy charged by the current price gives the cost of charging; making that cost follow the changes of `stored_energy_grid` gives an average price per stored kWh. Any price and any decision stay with the controller. Suggested time step: live, or the 5-minute statistics (hourly statistics mix peak and off-peak hours when off-peak starts on the half hour).
+- **Module heating** (v1.8.0): while the battery heats its modules (`heatState`), the energy taken is counted neither as charged energy nor in the stocks; it stays in the grid input energy (`energy_grid_input`).
 - Values survive a Home Assistant restart.
 
-**Detection by a controller**: by the presence of the entities (device + `translation_key`), not by version number. The keys `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` and `stored_solar_share` will not change anymore.
+**Detection by a controller**: by the presence of the entities (device + `translation_key`), not by version number. The keys `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` and `stored_solar_share` will not change anymore. The keys `peak_limit`, `peak_reserve`, `peak_shaving_energy` and the `peak_shaving` state (v1.8.0) are missing before 1.8.0: a controller must do without them when absent. It sets them with `number.set_value`, like `import_limit`.
 
 ## Technical details
 
