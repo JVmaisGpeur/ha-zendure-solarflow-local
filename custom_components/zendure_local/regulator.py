@@ -297,7 +297,8 @@ class ZendureRegulator:
         if not self.shaving:
             self._last_floor = None
             return None
-        usable = self._reading_usable(worst)
+        # La mesure qui compte est celle qui a déclenché l'écrêtage (phase ou compteur)
+        usable = self._reading_usable(worst, self.peak_sensors())
 
         def step(err: float) -> float:
             return err if usable and abs(err) >= self.deadband else 0.0
@@ -610,20 +611,28 @@ class ZendureRegulator:
             return None
         return -value if self.invert else value
 
-    def _grid_read_at(self) -> float:
-        """Instant (monotonic) de la dernière mesure publiée par le compteur, même inchangée."""
-        state = self.hass.states.get(self.sensor)
-        age = (dt_util.utcnow() - state.last_reported).total_seconds()
+    def _grid_read_at(self, sensors: list[str] | None = None) -> float:
+        """Instant (monotonic) de la dernière mesure publiée, même inchangée.
+
+        `sensors` : capteurs lus (phase de raccordement pour l'écrêtage, v1.8.0) ; la plus
+        ancienne de leurs mesures compte. Par défaut, le compteur de la régulation."""
+        now = dt_util.utcnow()
+        ages = []
+        for eid in sensors or [self.sensor]:
+            state = self.hass.states.get(eid) if eid else None
+            if state is not None:
+                ages.append((now - state.last_reported).total_seconds())
+        age = max(ages) if ages else 0.0
         return time.monotonic() - max(0.0, age)
 
-    def _reading_usable(self, error: float) -> bool:
+    def _reading_usable(self, error: float, sensors: list[str] | None = None) -> bool:
         """Faux si la mesure du compteur ne tient pas encore compte de la dernière commande.
 
         Sans cette attente, un compteur lent (5 s et plus) faisait corriger deux fois le même
         écart : soutirage et injection à tour de rôle."""
         if not self._last_dir:
             return True
-        read_at = self._grid_read_at()
+        read_at = self._grid_read_at(sensors)
         response = min(self.tuner.state.response_time or METER_WAIT_DEFAULT, METER_WAIT_MAX)
         if read_at >= self._last_cmd + response:
             self._retried = False
@@ -843,7 +852,9 @@ class ZendureRegulator:
 
     async def _send(self, watts: float) -> None:
         self._last_cmd = time.monotonic()
-        self._last_dir = 1 if watts > self.coordinator.power_setpoint else -1
+        sp = self.coordinator.power_setpoint
+        # Consigne inchangée (repos renvoyé…) : aucune réponse du compteur à attendre (v1.8.0)
+        self._last_dir = 0 if watts == sp else (1 if watts > sp else -1)
         if self.regulating:
             self.tuner.on_command(self._last_cmd, self.coordinator.battery_ac_power, watts, self._last_error)
         try:
