@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import enum
 import importlib
+import inspect
 import pathlib
 import selectors
 import sys
@@ -285,6 +286,9 @@ class Store:
     async def async_save(self, data):
         STORE[self.key] = data
 
+    async def async_remove(self):
+        STORE.pop(self.key, None)
+
 
 _mod("homeassistant.helpers.storage", Store=Store)
 
@@ -520,7 +524,8 @@ class FakeConfigEntries:
     async def unload(self, entry):
         await self.hass.integration.async_unload_entry(self.hass, entry)
         for fn in reversed(entry._on_unload):
-            fn()
+            if inspect.iscoroutine(fin := fn()):
+                await fin
         entry._on_unload.clear()
         entry.state = ConfigEntryState.NOT_LOADED
 

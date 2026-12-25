@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.9.1
+
+Nettoyage à la suppression. Aucun changement de régulation.
+
+- **Suppression d'une batterie ou d'un groupe** : les mesures enregistrées (provenance de l'énergie, réglage automatique de la régulation) et les messages dans Réparations sont effacés avec les entités. Une mise à jour ou un redémarrage garde tout. / Deleting a battery or a group also erases its stored measurements and Repairs messages; updates and restarts keep everything.
+
 ## v1.9.0
 
 Puissances minimales de charge et de décharge. Sans effet par défaut : rien ne change à la mise à jour.

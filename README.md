@@ -32,6 +32,8 @@ Installation manuelle : copier `custom_components/zendure_local` dans `config/cu
 
 L'interface (entités, options, alertes, carte) est en **français** et en **anglais**, selon la langue de Home Assistant.
 
+**Suppression** : quand vous supprimez une batterie ou un groupe de Home Assistant, ses entités, ses mesures enregistrées et ses messages dans Réparations sont effacés aussi ; les batteries d'un groupe retrouvent leur mode d'avant. Retirez ensuite la carte de vos tableaux de bord.
+
 ## Réglages expliqués
 
 La plupart des réglages ont une valeur par défaut qui convient. Chaque champ a aussi une explication courte, affichée sous le champ dans Home Assistant.

@@ -38,8 +38,8 @@ from .const import (
 from .coordinator import ZendureCoordinator
 from .external import ExternalControl
 from .group import ZendureGroupHub, group_members, member_coordinator
-from .provenance_ha import ProvenanceKeeper
-from .regulator import ZendureRegulator
+from .provenance_ha import ProvenanceKeeper, provenance_store
+from .regulator import ZendureRegulator, tuner_store
 from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -163,14 +163,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZendureConfigEntry) -> 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Suppression d'un groupe : chaque batterie retrouve son mode d'avant (G5)."""
+    """Suppression d'un groupe : chaque batterie retrouve son mode d'avant (G5).
+
+    v1.9.1 : les données enregistrées et les messages dans Réparations partent aussi.
+    """
     if is_group_entry(entry):
         for eid, mode in dict(entry.data.get(DATA_PREVIOUS_MODES, {})).items():
             c = member_coordinator(hass, eid)
             if c is not None and c.regulator is not None and c.regulator.mode == MODE_GROUP:
                 await _async_set_battery_mode(hass, eid, mode)
     else:
-        ir.async_delete_issue(hass, DOMAIN, f"unknown_pack_{entry.entry_id}")
+        for issue in ("unknown_pack", "calibration_stuck"):
+            ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
+        await provenance_store(hass, entry.entry_id).async_remove()
+    await tuner_store(hass, entry.entry_id).async_remove()
 
 
 async def _async_reload(hass: HomeAssistant, entry: ZendureConfigEntry) -> None:

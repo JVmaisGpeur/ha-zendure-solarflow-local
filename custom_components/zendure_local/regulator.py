@@ -122,6 +122,10 @@ MIN_POWER_RESTART = 50.0  # W au-dessus du minimum (ou 10 % du minimum) pour rep
 MIN_POWER_HOLD_S = 10.0  # s sous le minimum avant l'arrêt : un creux bref ne coupe pas la batterie
 
 
+def tuner_store(hass: HomeAssistant, entry_id: str) -> Store:
+    return Store(hass, STORE_VERSION, f"{DOMAIN}.tuner.{entry_id}")
+
+
 class ZendureRegulator:
     def __init__(self, hass: HomeAssistant, target) -> None:
         """target : ZendureCoordinator (batterie) ou ZendureGroupHub (groupe)."""
@@ -188,7 +192,7 @@ class ZendureRegulator:
             default_gap=self._min_gap,
             default_settle=SETTLE_TIMEOUT,
         )
-        self._store: Store = Store(hass, STORE_VERSION, f"{DOMAIN}.tuner.{target.config_entry.entry_id}")
+        self._store: Store = tuner_store(hass, target.config_entry.entry_id)
         self._unsub_battery = target.async_add_listener(self._on_battery)
         self._unsub_stop: Callable[[], None] | None = hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_on_stop
@@ -513,13 +517,14 @@ class ZendureRegulator:
             if self.coordinator.power_setpoint != 0:
                 await self._send(0)
 
-    def shutdown(self) -> None:
+    async def shutdown(self) -> None:
+        """Home Assistant attend la fin : rien n'est écrit après une suppression (v1.9.1)."""
         self.stop()
         if self._unsub_stop:
             self._unsub_stop()
             self._unsub_stop = None
         self._unsub_battery()
-        self._store.async_delay_save(self.tuner.state.as_dict, 0)
+        await self._store.async_save(self.tuner.state.as_dict())
 
     # ------------------------------------------------------------ API
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:

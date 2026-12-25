@@ -33,6 +33,10 @@ def now_ts() -> float:
     return dt_util.utcnow().timestamp()
 
 
+def provenance_store(hass: HomeAssistant, entry_id: str) -> Store:
+    return Store(hass, STORE_VERSION, f"{DOMAIN}.provenance.{entry_id}")
+
+
 class ProvenanceKeeper:
     """Tient le comptage d'une batterie, le met à jour et le garde au redémarrage."""
 
@@ -40,7 +44,7 @@ class ProvenanceKeeper:
         self.hass = hass
         self.coordinator = coordinator
         self.state = Provenance()
-        self._store = Store(hass, STORE_VERSION, f"{DOMAIN}.provenance.{coordinator.config_entry.entry_id}")
+        self._store = provenance_store(hass, coordinator.config_entry.entry_id)
         self._unsub = None
 
     async def async_start(self) -> None:
@@ -49,11 +53,12 @@ class ProvenanceKeeper:
         self._unsub = self.coordinator.async_add_listener(self._on_update)
         self._on_update()
 
-    def shutdown(self) -> None:
+    async def shutdown(self) -> None:
+        """Home Assistant attend la fin : rien n'est écrit après une suppression (v1.9.1)."""
         if self._unsub:
             self._unsub()
             self._unsub = None
-        self.hass.async_create_task(self._store.async_save(self.state.as_dict()))
+        await self._store.async_save(self.state.as_dict())
 
     # ------------------------------------------------------------ compteur
     def _meter(self) -> float | None:

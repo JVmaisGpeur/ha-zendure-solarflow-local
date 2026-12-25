@@ -12,7 +12,7 @@
  *   show_history: true    # courbe des dernières 24 h
  *   show_flow: true       # schéma des flux d'énergie
  */
-const CARD_VERSION = "1.9.0";
+const CARD_VERSION = "1.9.1";
 // Blocs qui ont un bouton « i » (charte de l'écosystème) ; chaque clé a son texte en français et en anglais
 const HELP_KEYS = ["battery", "hist", "members", "stats", "chips", "stock", "charged24", "flows", "control", "strategy", "manual", "gridcharge", "peaklimit", "peakreserve", "peakmonth", "soc"];
 const DOMAIN = "zendure_local";

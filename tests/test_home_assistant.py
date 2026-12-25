@@ -309,3 +309,36 @@ async def test_puissances_minimales(hass: HomeAssistant) -> None:
         assert float(hass.states.get(ent).state) == 300
         assert getattr(entry.runtime_data.regulator, cle) == 300
     await _tout_decharger(hass)
+
+
+async def test_suppression_sans_reste(hass: HomeAssistant, hass_storage) -> None:
+    """v1.9.1 : les mesures enregistrées et les messages Réparations partent avec la batterie."""
+    from datetime import timedelta
+
+    from homeassistant.helpers import issue_registry as ir
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    _capteurs_fictifs(hass)
+    entry = await _ajouter_batterie(hass, "192.0.2.10")
+    cles = [f"{DOMAIN}.{nom}.{entry.entry_id}" for nom in ("provenance", "tuner")]
+
+    # Rechargement (et donc mise à jour) : les mesures sont gardées
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert all(c in hass_storage for c in cles), sorted(hass_storage)
+
+    for nom in ("unknown_pack", "calibration_stuck"):
+        ir.async_create_issue(
+            hass, DOMAIN, f"{nom}_{entry.entry_id}", is_fixable=False,
+            severity=ir.IssueSeverity.WARNING, translation_key="unknown_pack_type",
+            translation_placeholders={"battery": "Test", "types": "0"})
+    entry.runtime_data.provenance._store.async_delay_save(entry.runtime_data.provenance.state.as_dict, 60)
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
+    await hass.async_block_till_done()
+    assert not [c for c in hass_storage if entry.entry_id in c]
+    assert not [i for d, i in ir.async_get(hass).issues if d == DOMAIN]
+    assert not _entites(hass, entry)

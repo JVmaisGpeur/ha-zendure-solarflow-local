@@ -32,6 +32,8 @@ Manual installation: copy `custom_components/zendure_local` into `config/custom_
 
 The interface (entities, options, alerts, card) is in **English** and **French**, following Home Assistant's language.
 
+**Removal**: when you delete a battery or a group from Home Assistant, its entities, stored measurements and Repairs messages are erased too; the batteries of a group get their previous mode back. Then remove the card from your dashboards.
+
 ## Settings explained
 
 Most settings have a default that suits. Each field also has a short explanation shown under it in Home Assistant.
