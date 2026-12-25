@@ -22,6 +22,10 @@ Conventions de signe :
 dès que le soutirage dépasse la puissance maximale au compteur − 100 W, la consigne monte
 de l'excédent (charge réduite d'abord, puis décharge). Retour à la consigne normale après
 30 s sous la puissance maximale − 300 W. La réserve d'écrêtage n'est utilisable que par lui.
+
+Puissances minimales (v1.9.0) : dans les modes qui suivent le compteur ou le soleil, un besoin
+sous le minimum laisse la batterie au repos ; elle repart au minimum + 50 W (ou + 10 %).
+Charge réseau, consigne manuelle et écrêtage ne sont pas concernés.
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ from .const import (
     MODE_SMART_CHARGE,
     MODE_SMART_DISCHARGE,
     MODE_SOLAR,
+    STATE_BELOW_MINIMUM,
     STATE_CHARGE_CAPPED,
     STATE_DISCHARGE_CAPPED,
     STATE_ERROR,
@@ -111,6 +116,10 @@ PEAK_RELEASE = 300.0  # W : retour à la consigne normale sous la puissance maxi
 PEAK_RELEASE_S = 30.0  # s : … pendant 30 s
 PEAK_GRID_CHARGE_MARGIN = 150.0  # W : la charge réseau vise un peu sous le seuil d'écrêtage
 PEAK_WATCH_MODES = (MODE_OFF, MODE_MANUAL)  # modes sans régulation : on surveille le compteur
+# Puissances minimales (v1.9.0)
+MIN_POWER_MODES = (MODE_SMART, MODE_SMART_CHARGE, MODE_SMART_DISCHARGE, MODE_SOLAR)
+MIN_POWER_RESTART = 50.0  # W au-dessus du minimum (ou 10 % du minimum) pour repartir
+MIN_POWER_HOLD_S = 10.0  # s sous le minimum avant l'arrêt : un creux bref ne coupe pas la batterie
 
 
 class ZendureRegulator:
@@ -134,6 +143,11 @@ class ZendureRegulator:
         self.charge_power_limit: float | None = None
         self.discharge_power_limit: float | None = None
         self.excluded_power: float = 0.0
+        # Puissances minimales (v1.9.0) : 0 = sans effet
+        self.charge_power_min: float = 0.0
+        self.discharge_power_min: float = 0.0
+        self._min_since: float | None = None  # début du passage sous le minimum
+        self._min_rest = False  # laissée au repos par cette règle
         self._manual_wanted: float | None = None  # consigne manuelle demandée (avant plafonds)
         # Écrêtage (v1.8.0), réglables à chaud (entités peak_limit et peak_reserve)
         self.phase_sensor: str | None = opts.get(CONF_PHASE_SENSOR) or None
@@ -525,6 +539,7 @@ class ZendureRegulator:
         self.stop()
         self.mode = mode
         self._last_dir = 0
+        self._min_since, self._min_rest = None, False
         self._manual_wanted = self.coordinator.power_setpoint if mode == MODE_MANUAL else None
         self.shaving = self.shaving_binding = False
         self._calm_since = None
@@ -688,8 +703,9 @@ class ZendureRegulator:
             # Stocker le solaire : on charge exactement ce que produisent les panneaux
             new = -max(0.0, min(solar, mx))
             if abs(new - sp) < self.deadband and floor is None:
-                await self._finish(sp, sp, charge_target, stable=True)
+                await self._finish(sp, sp, charge_target, stable=True, need=-max(0.0, solar))
                 return
+            need = -max(0.0, solar)
         else:
             if self.mode == MODE_SMART:
                 target, lo, hi = self._target, -mx, mx
@@ -711,13 +727,15 @@ class ZendureRegulator:
                 await self._finish(held, sp, charge_target, stable=held == sp, floor=floor)
                 return
             self._last_error = error
+            # Puissance qui équilibrerait le compteur, dans le sens permis par le mode
+            need = max(lo, min(hi, sp + error))
             trim = False
             if abs(error) < self.deadband:
                 # Dans la zone morte : on suit la moyenne de l'écart. Le bruit se compense,
                 # un écart réel (ex. 16 W soutirés en permanence) reste et sera corrigé.
                 self._err_avg = error if self._err_avg is None else self._err_avg + TRIM_ALPHA * (error - self._err_avg)
                 if abs(self._err_avg) < TRIM_MIN or time.monotonic() - self._last_cmd < self.trim_delay:
-                    await self._finish(sp, sp, charge_target, stable=True, floor=floor)
+                    await self._finish(sp, sp, charge_target, stable=True, floor=floor, need=need)
                     return
                 step = round(self._err_avg / 10) * 10 or (10 if self._err_avg > 0 else -10)
                 new = max(lo, min(hi, sp + step))
@@ -746,7 +764,7 @@ class ZendureRegulator:
                 self._notify()
                 return
 
-        await self._finish(new, sp, charge_target, floor=floor)
+        await self._finish(new, sp, charge_target, floor=floor, need=need)
 
     # ------------------------------------------------------------ plafonds (v1.6.0)
     def house_consumption(self) -> float | None:
@@ -787,6 +805,47 @@ class ZendureRegulator:
                     watts = sp
         return watts, state
 
+    def apply_minimum(self, watts: float, sp: float, need: float | None) -> tuple[float, bool]:
+        """Puissances minimales (v1.9.0) : repos sous le minimum, jamais moins que lui en marche.
+
+        `need` : puissance qui équilibrerait le compteur (+ = décharge). On la compare au
+        minimum, pas à la consigne : celle-ci n'avance que d'une partie de l'écart à la fois.
+        Retourne la consigne et vrai si la batterie est laissée au repos par cette règle."""
+        if self.mode not in MIN_POWER_MODES or not (self.charge_power_min or self.discharge_power_min):
+            self._min_since, self._min_rest = None, False
+            return watts, False
+        if need is None:  # mesure déjà utilisée : la dernière décision reste valable
+            return watts, self._min_rest and watts == 0
+        watts, self._min_rest = self._minimum(watts, sp, need)
+        return watts, self._min_rest
+
+    def _minimum(self, watts: float, sp: float, need: float) -> tuple[float, bool]:
+        def low_for(value: float) -> float:
+            low, cap = (
+                (self.discharge_power_min, self.discharge_power_limit)
+                if value > 0
+                else (self.charge_power_min, self.charge_power_limit)
+            )
+            return low if cap is None else min(low, cap)  # le plafond passe avant
+
+        sign = 1 if need > 0 else -1
+        low, wanted = low_for(need), abs(need)
+        if watts * sign < 0 and -watts * sign < low_for(watts):
+            watts = 0.0  # le besoin a changé de sens : pas de fin de course sous le minimum
+        if sp * sign > 0 and wanted < low:
+            now = time.monotonic()
+            if self._min_since is None:
+                self._min_since = now
+            if now - self._min_since < MIN_POWER_HOLD_S:
+                return sign * low, False
+            return 0.0, True
+        self._min_since = None
+        if low <= 0 or watts * sign < 0:
+            return watts, False
+        if sp * sign <= 0 and wanted < low + max(MIN_POWER_RESTART, 0.1 * low):
+            return 0.0, wanted >= self.deadband
+        return sign * max(low, watts * sign), False
+
     @property
     def caps_active(self) -> bool:
         return (
@@ -821,16 +880,27 @@ class ZendureRegulator:
             self._schedule()
 
     async def _finish(
-        self, new: float, sp: float, charge_target: float | None, stable: bool = False, floor: float | None = None
+        self,
+        new: float,
+        sp: float,
+        charge_target: float | None,
+        stable: bool = False,
+        floor: float | None = None,
+        need: float | None = None,
     ) -> None:
         """Applique les limites de la cible, choisit l'état, envoie si besoin."""
         c = self.coordinator
         wanted = new
+        new, resting = self.apply_minimum(new, sp, need)
         # Les modes normaux gardent la réserve d'écrêtage ; l'écrêtage, lui, peut s'en servir
         new, reason = c.feasible(new, charge_target, reserve=self.peak_reserve)
         capped, cap_state = self.apply_caps(new)
+        if cap_state == STATE_LOAD_EXCLUDED and 0 < capped < self.discharge_power_min and need is not None:
+            capped, resting = 0.0, True  # ce qui reste à couvrir est sous le minimum
         if cap_state and not reason:
             reason = cap_state
+        if resting and not reason:
+            reason = STATE_BELOW_MINIMUM
         normal = capped
         capped, binding = self._apply_floor(capped, floor, charge_target)
         self._peak_track(binding, capped, normal)

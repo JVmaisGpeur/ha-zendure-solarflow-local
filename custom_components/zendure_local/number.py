@@ -36,6 +36,8 @@ async def async_setup_entry(
         ZendureChargeTargetSoc(c),
         ZendureChargePowerLimit(c),
         ZendureDischargePowerLimit(c),
+        ZendureChargePowerMin(c),
+        ZendureDischargePowerMin(c),
         ZendureExcludedPower(c),
         ZendurePeakLimit(c),
         ZendurePeakReserve(c),
@@ -340,6 +342,40 @@ class ZendureDischargePowerLimit(_PowerCap):
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "discharge_power_limit")
+
+
+class _PowerMin(_PilotableSetting):
+    """Z9 (v1.9.0) : sous cette puissance, les modes automatiques laissent la batterie au repos.
+
+    0 = sans effet."""
+
+    _default = 0.0
+    _max_attr = ""
+
+    @property
+    def native_max_value(self) -> float:
+        return float(getattr(self.coordinator, self._max_attr) or self.coordinator.max_power)
+
+    def _from_display(self, value: float) -> float | None:
+        return max(0.0, value)
+
+
+class ZendureChargePowerMin(_PowerMin):
+    _attr_translation_key = "charge_power_min"
+    _reg_attr = "charge_power_min"
+    _max_attr = "max_charge_power"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "charge_power_min")
+
+
+class ZendureDischargePowerMin(_PowerMin):
+    _attr_translation_key = "discharge_power_min"
+    _reg_attr = "discharge_power_min"
+    _max_attr = "max_discharge_power"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "discharge_power_min")
 
 
 class ZendureExcludedPower(_PilotableSetting):

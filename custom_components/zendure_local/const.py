@@ -108,6 +108,7 @@ STATE_ERROR = "error"
 STATE_CHARGE_CAPPED = "charge_capped"  # plafond de charge atteint
 STATE_DISCHARGE_CAPPED = "discharge_capped"  # plafond de décharge atteint
 STATE_LOAD_EXCLUDED = "load_excluded"  # décharge limitée par la puissance à ne pas couvrir
+STATE_BELOW_MINIMUM = "below_minimum"  # v1.9.0 : besoin sous la puissance minimale, batterie au repos
 STATE_DEGRADED = "degraded"  # groupe uniquement
 STATE_GROUP = "group"  # batterie membre pilotée par son groupe
 STATE_PEAK_SHAVING = "peak_shaving"  # v1.8.0 : les batteries écrêtent une pointe
@@ -125,6 +126,7 @@ REGULATION_STATES = [
     STATE_CHARGE_CAPPED,
     STATE_DISCHARGE_CAPPED,
     STATE_LOAD_EXCLUDED,
+    STATE_BELOW_MINIMUM,
     STATE_PEAK_SHAVING,
 ]
 BATTERY_REGULATION_STATES = [*REGULATION_STATES, STATE_GROUP]
@@ -201,6 +203,9 @@ def pretty_model(name: str | None) -> str:
 KEY_CHARGE_POWER_LIMIT = "charge_power_limit"
 KEY_DISCHARGE_POWER_LIMIT = "discharge_power_limit"
 KEY_EXCLUDED_POWER = "excluded_power"
+# v1.9.0 : puissances minimales, 0 = sans effet
+KEY_CHARGE_POWER_MIN = "charge_power_min"
+KEY_DISCHARGE_POWER_MIN = "discharge_power_min"
 MAX_EXCLUDED_POWER = 10000
 # Calibration du SOC : alerte au-delà de cette durée
 CALIBRATION_STUCK_HOURS = 72

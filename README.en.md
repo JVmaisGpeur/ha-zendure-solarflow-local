@@ -264,9 +264,10 @@ A single battery and a group expose the same control entities (**interface versi
 | `available_energy` / `missing_energy` | sensor | kWh | ✓ | ✓ |
 | `battery_power` | sensor | W, + charge, − discharge | ✓ | ✓ |
 | `max_charge_power` / `max_discharge_power` | sensor | W | ✓ | ✓ |
-| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `peak_shaving` (+ `group` on a member, `degraded` on a group) | ✓ | ✓ |
+| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `below_minimum`, `peak_shaving` (+ `group` on a member, `degraded` on a group) | ✓ | ✓ |
 | `external_control` | sensor (enum) | `active`, `inactive` ; attributs `controller`, `controlled_keys` | ✓ | ✓ |
 | `charge_power_limit` / `discharge_power_limit` | number | W, maximum value = no cap | ✓ | ✓ (total) |
+| `charge_power_min` / `discharge_power_min` | number | W, 0 = no effect (v1.9.0) | ✓ | ✓ (total) |
 | `excluded_power` | number | W, 0 = no effect | ✓ | ✓ |
 | `peak_limit` | number | W, 0 = peak shaving off; attribute `measured_on` (`phase` / `total`) | ✓ | ✓ |
 | `peak_reserve` | number | %; attribute `peak_reserve_kwh` | ✓ | ✓ |
@@ -295,12 +296,15 @@ The commands below can be set by hand, by an automation or by any external contr
 |---|---|---|---|
 | **Charge power cap** (`charge_power_limit`) | 0 W to max charge | max charge | The battery never charges above it, solar or grid. 0 W = no charging. |
 | **Discharge power cap** (`discharge_power_limit`) | 0 W to max discharge | max discharge | The battery never supplies more to the home. 0 W = no discharging. |
+| **Minimum charge power** (`charge_power_min`, v1.9.0) | 0 W to max charge | 0 W | In automatic modes, a surplus below this power is not stored: the battery stays idle. |
+| **Minimum discharge power** (`discharge_power_min`, v1.9.0) | 0 W to max discharge | 0 W | In automatic modes, a need below this power is left to the grid. |
 | **Power not to cover** (`excluded_power`) | 0 to 10,000 W | 0 W | Discharge only: the battery never supplies more than the home consumption minus this power (e.g. a water heater running). |
 
 - **Where**: on each group and each battery outside a group. On a group, the cap applies to the total, shared according to the strategy. On a group member, the value is kept but ignored.
 - **Modes**: all modes where the regulation commands a power, manual included. The final setpoint is the minimum of the Zendure app limits, the options, the circuit and the cap; in Grid charge, the import limit applies as well.
 - **Home consumption** = grid import + battery discharge + solar production. Without a solar sensor, production counts as 0: the battery then covers a little less, never more. A small margin (half the deadband, 50 W at most) keeps a meter noise spike from covering the excluded appliances.
-- **Regulation state**: `charge_capped`, `discharge_capped` or `load_excluded` when one of these commands limits the setpoint.
+- **Minimum powers** (v1.9.0): useful to keep the inverter from working at very low power, where its efficiency is poor. The battery starts again 50 W above the minimum (10 % if that is more) and stops after 10 s below it: no back and forth. Grid charging, the manual setpoint and peak shaving are not concerned; a cap lower than the minimum comes first.
+- **Regulation state**: `charge_capped`, `discharge_capped`, `below_minimum` or `load_excluded` when one of these commands limits the setpoint.
 - **Persistence**: a value set by hand survives a restart. A value set by a controller that declares this key (see below) returns to “no effect” when its declaration expires or is withdrawn, even if that happens while Home Assistant is stopped: a battery is never left blocked by a vanished controller. The `set_by` attribute names the controller.
 
 #### Declaring external control: `zendure_local.set_external_control`
@@ -312,9 +316,9 @@ An external controller states that it controls the battery (or group), and which
 | `device_id` | Battery or group concerned |
 | `active` | `true`: take over or renew; `false`: hand back |
 | `controller` | Controller name (`controller` attribute) |
-| `controlled_keys` | Controlled keys: `operating_mode`, `import_limit`, `charge_target_soc`, `min_soc`, `soc_set`, `charge_power_limit`, `discharge_power_limit`, `excluded_power` |
+| `controlled_keys` | Controlled keys: `operating_mode`, `import_limit`, `charge_target_soc`, `min_soc`, `soc_set`, `charge_power_limit`, `discharge_power_limit`, `charge_power_min`, `discharge_power_min`, `excluded_power` |
 
-Without a new call with `active: true`, the declaration **expires after 30 minutes**. It survives a Home Assistant restart as long as it has not expired. On expiry or withdrawal, `charge_power_limit`, `discharge_power_limit` and `excluded_power` set by that controller return to “no effect”; other keys keep their value.
+Without a new call with `active: true`, the declaration **expires after 30 minutes**. It survives a Home Assistant restart as long as it has not expired. On expiry or withdrawal, `charge_power_limit`, `discharge_power_limit`, `charge_power_min`, `discharge_power_min` and `excluded_power` set by that controller return to “no effect”; other keys keep their value.
 
 ```yaml
 action: zendure_local.set_external_control
@@ -345,7 +349,7 @@ Each kWh that goes into the battery is attributed to the grid or to solar, at ea
 - **Module heating** (v1.8.0): while the battery heats its modules (`heatState`), the energy taken is counted neither as charged energy nor in the stocks; it stays in the grid input energy (`energy_grid_input`).
 - Values survive a Home Assistant restart.
 
-**Detection by a controller**: by the presence of the entities (device + `translation_key`), not by version number. The keys `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` and `stored_solar_share` will not change anymore. The keys `peak_limit`, `peak_reserve`, `peak_shaving_energy` and the `peak_shaving` state (v1.8.0) are missing before 1.8.0: a controller must do without them when absent. It sets them with `number.set_value`, like `import_limit`.
+**Detection by a controller**: by the presence of the entities (device + `translation_key`), not by version number. The keys `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` and `stored_solar_share` will not change anymore. The keys `peak_limit`, `peak_reserve`, `peak_shaving_energy` and the `peak_shaving` state (v1.8.0) are missing before 1.8.0, the keys `charge_power_min`, `discharge_power_min` and the `below_minimum` state before 1.9.0: a controller must do without them when absent. It sets them with `number.set_value`, like `import_limit`.
 
 ## Technical details
 

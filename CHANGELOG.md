@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.9.0
+
+Puissances minimales de charge et de décharge. Sans effet par défaut : rien ne change à la mise à jour.
+
+### Nouveautés
+- **Puissance de charge minimale** (`charge_power_min`) et **puissance de décharge minimale** (`discharge_power_min`), 0 W = sans effet. Dans les modes automatiques (couplage, charge et décharge intelligentes, stocker le solaire), un surplus ou un besoin plus petit laisse la batterie au repos, où l'onduleur ne perd presque rien. Elle repart 50 W au-dessus du minimum (10 % si c'est plus) et s'arrête après 10 s en dessous. / Minimum charge and discharge power: in automatic modes, a smaller surplus or need leaves the battery idle.
+- **Réglables à la main ou par un pilote externe**, comme les plafonds : un minimum posé par un pilote disparaît avec lui. Sur un groupe, il vaut pour le total. / Set by hand or by an external controller; on a group it applies to the total.
+- **Carte** : les minimums réglés sont affichés, et l'état dit quand la batterie est au repos pour cette raison. / The card shows the minimums and tells when they keep the battery idle.
+
+### À savoir
+- La charge réseau, la consigne manuelle et l'écrêtage ne sont pas concernés. Un plafond plus bas que le minimum passe avant. / Grid charging, manual setpoint and peak shaving are not concerned.
+- Nouvelles clés d'interface, facultatives pour un pilote : `charge_power_min`, `discharge_power_min`, état `below_minimum`. Aucune clé existante ne change. / New optional interface keys; nothing existing changes.
+
 ## v1.8.0
 
 Écrêtage : quel que soit le mode, les batteries fournissent ce qui dépasse une puissance maximale au compteur. La maison peut souscrire une puissance plus petite sans coupure. Tout est désactivé par défaut : rien ne change à la mise à jour.

@@ -12,7 +12,7 @@
  *   show_history: true    # courbe des dernières 24 h
  *   show_flow: true       # schéma des flux d'énergie
  */
-const CARD_VERSION = "1.8.0";
+const CARD_VERSION = "1.9.0";
 // Blocs qui ont un bouton « i » (charte de l'écosystème) ; chaque clé a son texte en français et en anglais
 const HELP_KEYS = ["battery", "hist", "members", "stats", "chips", "stock", "charged24", "flows", "control", "strategy", "manual", "gridcharge", "peaklimit", "peakreserve", "peakmonth", "soc"];
 const DOMAIN = "zendure_local";
@@ -37,6 +37,8 @@ const I18N = {
           solar_entity: "Capteur de production solaire (facultatif)", consumers: "Appareils à afficher dans les flux (5 max)",
           show_history: "Afficher la courbe 24 h", show_flow: "Afficher les flux d'énergie" },
     chargeCapped: "Charge plafonnée à {w}", dischargeCapped: "Décharge plafonnée à {w}", dischargeBlocked: "Décharge bloquée",
+    belowCharge: "Au repos : moins de {w} à charger", belowDischarge: "Au repos : moins de {w} à fournir",
+    minCharge: "Charge minimale", minDischarge: "Décharge minimale",
     loadExcluded: "{w} non couverts par la batterie", byPilot: " · par {p}",
     capCharge: "Plafond de charge", capDischarge: "Plafond de décharge", excluded: "Non couvert",
     calibrating: "Calibration en cours", calibratingIn: "Calibration en cours : {b}",
@@ -89,6 +91,8 @@ const I18N = {
           solar_entity: "Solar production sensor (optional)", consumers: "Devices shown in the flow (max 5)",
           show_history: "Show 24 h chart", show_flow: "Show energy flow" },
     chargeCapped: "Charging capped at {w}", dischargeCapped: "Discharging capped at {w}", dischargeBlocked: "Discharging blocked",
+    belowCharge: "Idle: less than {w} to charge", belowDischarge: "Idle: less than {w} to supply",
+    minCharge: "Minimum charge", minDischarge: "Minimum discharge",
     loadExcluded: "{w} not covered by the battery", byPilot: " · by {p}",
     capCharge: "Charge cap", capDischarge: "Discharge cap", excluded: "Not covered",
     calibrating: "Calibrating", calibratingIn: "Calibrating: {b}",
@@ -260,6 +264,11 @@ class ZendureSolarflowCard extends HTMLElement {
       return (v === 0 ? t.dischargeBlocked : t.dischargeCapped.replace("{w}", w("discharge_power_limit"))) + by("discharge_power_limit");
     }
     if (st.state === "load_excluded") return t.loadExcluded.replace("{w}", w("excluded_power")) + by("excluded_power");
+    if (st.state === "below_minimum") {
+      const grid = this._gridPower();
+      const key = grid !== null && grid < 0 ? "charge_power_min" : "discharge_power_min";
+      if (grid !== null && this._val(key)) return (grid < 0 ? t.belowCharge : t.belowDischarge).replace("{w}", w(key)) + by(key);
+    }
     return this._fmt(st);
   }
   // Bouton « i » : un seul texte ouvert à la fois
@@ -296,7 +305,10 @@ class ZendureSolarflowCard extends HTMLElement {
     const below = (st) => num(st.state) !== null && st.attributes?.max !== undefined && num(st.state) < st.attributes.max;
     add("charge_power_limit", t.capCharge, below);
     add("discharge_power_limit", t.capDischarge, below);
-    add("excluded_power", t.excluded, (st) => (num(st.state) || 0) > 0);
+    const set = (st) => (num(st.state) || 0) > 0;
+    add("charge_power_min", t.minCharge, set);
+    add("discharge_power_min", t.minDischarge, set);
+    add("excluded_power", t.excluded, set);
     const html = chips.join("");
     if (html !== this._capsHtml) {
       this._capsHtml = html;

@@ -14,6 +14,9 @@ BOTH = {
     "charge_power_limit": "number",
     "discharge_power_limit": "number",
     "excluded_power": "number",
+    # v1.9.0 : puissances minimales
+    "charge_power_min": "number",
+    "discharge_power_min": "number",
     "calibrating": "binary_sensor",
     # v1.7.0 : provenance de l'énergie de charge
     "energy_charged_grid": "sensor",

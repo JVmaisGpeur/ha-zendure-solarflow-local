@@ -294,3 +294,18 @@ async def test_groupe_une_seule_batterie(hass: HomeAssistant) -> None:
     assert hass.states.get(switch).state == "on"
     assert group.runtime_data.single_low_power is True
     await _tout_decharger(hass)
+
+
+async def test_puissances_minimales(hass: HomeAssistant) -> None:
+    """v1.9.0 : puissances minimales créées sans effet, réglables, bornées par la batterie."""
+    _capteurs_fictifs(hass)
+    entry = await _ajouter_batterie(hass, "192.0.2.10")
+    ents = _entites(hass, entry)
+    for cle in ("charge_power_min", "discharge_power_min"):
+        ent = next(e for u, e in ents.items() if u.endswith(f"_{cle}"))
+        etat = hass.states.get(ent)
+        assert float(etat.state) == 0 and etat.attributes["max"] > 0, etat
+        await hass.services.async_call("number", "set_value", {"entity_id": ent, "value": 300}, blocking=True)
+        assert float(hass.states.get(ent).state) == 300
+        assert getattr(entry.runtime_data.regulator, cle) == 300
+    await _tout_decharger(hass)

@@ -264,9 +264,10 @@ Une batterie seule et un groupe exposent les mêmes entités de pilotage (**vers
 | `available_energy` / `missing_energy` | sensor | kWh | ✓ | ✓ |
 | `battery_power` | sensor | W, + charge, − décharge | ✓ | ✓ |
 | `max_charge_power` / `max_discharge_power` | sensor | W | ✓ | ✓ |
-| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `peak_shaving` (+ `group` sur un membre, `degraded` sur un groupe) | ✓ | ✓ |
+| `regulation_state` | sensor (enum) | `off`, `manual`, `regulating`, `grid_charging`, `target_reached`, `import_limited`, `soc_max_reached`, `soc_min_reached`, `sensor_unavailable`, `error`, `charge_capped`, `discharge_capped`, `load_excluded`, `below_minimum`, `peak_shaving` (+ `group` sur un membre, `degraded` sur un groupe) | ✓ | ✓ |
 | `external_control` | sensor (enum) | `active`, `inactive` ; attributs `controller`, `controlled_keys` | ✓ | ✓ |
 | `charge_power_limit` / `discharge_power_limit` | number | W, valeur maximale = sans plafond | ✓ | ✓ (total) |
+| `charge_power_min` / `discharge_power_min` | number | W, 0 = sans effet (v1.9.0) | ✓ | ✓ (total) |
 | `excluded_power` | number | W, 0 = sans effet | ✓ | ✓ |
 | `peak_limit` | number | W, 0 = écrêtage désactivé ; attribut `measured_on` (`phase` / `total`) | ✓ | ✓ |
 | `peak_reserve` | number | % ; attribut `peak_reserve_kwh` | ✓ | ✓ |
@@ -295,12 +296,15 @@ Les commandes ci-dessous se règlent à la main, par une automatisation ou par n
 |---|---|---|---|
 | **Plafond de charge** (`charge_power_limit`) | 0 W à la charge maximale | la charge maximale | La batterie ne charge jamais au-delà, solaire ou réseau. 0 W = aucune charge. |
 | **Plafond de décharge** (`discharge_power_limit`) | 0 W à la décharge maximale | la décharge maximale | La batterie ne fournit jamais plus à la maison. 0 W = aucune décharge. |
+| **Charge minimale** (`charge_power_min`, v1.9.0) | 0 W à la charge maximale | 0 W | Dans les modes automatiques, un surplus sous cette puissance n'est pas stocké : la batterie reste au repos. |
+| **Décharge minimale** (`discharge_power_min`, v1.9.0) | 0 W à la décharge maximale | 0 W | Dans les modes automatiques, un besoin sous cette puissance est laissé au réseau. |
 | **Puissance à ne pas couvrir** (`excluded_power`) | 0 à 10 000 W | 0 W | En décharge seulement : la batterie ne fournit jamais plus que la consommation de la maison moins cette puissance (ex. chauffe-eau en marche). |
 
 - **Où** : sur chaque groupe et chaque batterie hors groupe. Sur un groupe, le plafond vaut pour le total, réparti selon la stratégie. Sur une batterie membre, la valeur est gardée mais ignorée.
 - **Modes concernés** : tous ceux où la régulation commande une puissance, y compris le mode manuel. La consigne finale est le minimum des limites de l'app Zendure, des options, du circuit et du plafond ; en Charge réseau, la limite de soutirage s'applique en plus.
 - **Consommation de la maison** = soutirage au compteur + décharge de la batterie + production solaire. Sans capteur solaire, la production compte pour 0 : la batterie couvre alors un peu moins, jamais plus. Une petite marge (la moitié de la zone morte, 50 W au plus) évite qu'un pic de bruit du compteur fasse couvrir les appareils exclus.
-- **État de la régulation** : `charge_capped`, `discharge_capped` ou `load_excluded` quand l'une de ces commandes limite la consigne.
+- **Puissances minimales** (v1.9.0) : utiles pour ne pas faire travailler l'onduleur à très faible puissance, où son rendement est mauvais. La batterie repart 50 W au-dessus du minimum (10 % si c'est plus) et s'arrête après 10 s sous le minimum : pas de va-et-vient. Ni la charge réseau, ni la consigne manuelle, ni l'écrêtage ne sont concernés ; un plafond plus bas que le minimum passe avant.
+- **État de la régulation** : `charge_capped`, `discharge_capped`, `below_minimum` ou `load_excluded` quand l'une de ces commandes limite la consigne.
 - **Persistance** : une valeur réglée à la main est gardée au redémarrage. Une valeur posée par un pilote qui déclare cette clé (voir ci-dessous) revient à « sans effet » quand sa déclaration expire ou est retirée, même si cela arrive pendant un arrêt de Home Assistant : une batterie ne reste jamais bloquée par un pilote disparu. L'attribut `set_by` indique le pilote.
 
 #### Déclarer un pilotage externe : `zendure_local.set_external_control`
@@ -312,9 +316,9 @@ Un pilote externe indique qu'il commande la batterie (ou le groupe), et quels r�
 | `device_id` | Batterie ou groupe concerné |
 | `active` | `true` : prise de main ou renouvellement ; `false` : fin |
 | `controller` | Nom du pilote (attribut `controller`) |
-| `controlled_keys` | Clés commandées : `operating_mode`, `import_limit`, `charge_target_soc`, `min_soc`, `soc_set`, `charge_power_limit`, `discharge_power_limit`, `excluded_power` |
+| `controlled_keys` | Clés commandées : `operating_mode`, `import_limit`, `charge_target_soc`, `min_soc`, `soc_set`, `charge_power_limit`, `discharge_power_limit`, `charge_power_min`, `discharge_power_min`, `excluded_power` |
 
-Sans nouvel appel avec `active: true`, la déclaration **expire après 30 minutes**. Elle est conservée au redémarrage de Home Assistant tant qu'elle n'a pas expiré. À l'expiration ou au retrait, `charge_power_limit`, `discharge_power_limit` et `excluded_power` posés par ce pilote reviennent à « sans effet » ; les autres clés gardent leur valeur.
+Sans nouvel appel avec `active: true`, la déclaration **expire après 30 minutes**. Elle est conservée au redémarrage de Home Assistant tant qu'elle n'a pas expiré. À l'expiration ou au retrait, `charge_power_limit`, `discharge_power_limit`, `charge_power_min`, `discharge_power_min` et `excluded_power` posés par ce pilote reviennent à « sans effet » ; les autres clés gardent leur valeur.
 
 ```yaml
 action: zendure_local.set_external_control
@@ -345,7 +349,7 @@ Chaque kWh qui entre dans la batterie est attribué au réseau ou au solaire, à
 - **Chauffage des modules** (v1.8.0) : quand la batterie chauffe ses modules (`heatState`), l'énergie prise n'est comptée ni comme énergie chargée ni dans les stocks ; elle reste dans l'énergie prise au réseau (`energy_grid_input`).
 - Les valeurs sont gardées au redémarrage de Home Assistant.
 
-**Détection par un pilote** : par la présence des entités (appareil + `translation_key`), pas par le numéro de version. Les clés `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` et `stored_solar_share` ne changeront plus. Les clés `peak_limit`, `peak_reserve`, `peak_shaving_energy` et l'état `peak_shaving` (v1.8.0) sont absentes avant la 1.8.0 : un pilote doit s'en passer si elles manquent. Il les règle par `number.set_value`, comme `import_limit`.
+**Détection par un pilote** : par la présence des entités (appareil + `translation_key`), pas par le numéro de version. Les clés `charge_power_limit`, `discharge_power_limit`, `excluded_power`, `calibrating`, `calibration_time`, `energy_charged_grid`, `energy_charged_solar`, `stored_energy_grid`, `stored_energy_solar` et `stored_solar_share` ne changeront plus. Les clés `peak_limit`, `peak_reserve`, `peak_shaving_energy` et l'état `peak_shaving` (v1.8.0) sont absentes avant la 1.8.0, les clés `charge_power_min`, `discharge_power_min` et l'état `below_minimum` avant la 1.9.0 : un pilote doit s'en passer si elles manquent. Il les règle par `number.set_value`, comme `import_limit`.
 
 ## Fonctionnement technique
 

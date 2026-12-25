@@ -376,6 +376,7 @@
           "charge_capped": "Charge capped",
           "discharge_capped": "Discharge capped",
           "load_excluded": "Power not covered",
+          "below_minimum": "Below the minimum power",
           "peak_shaving": "Peak shaving"
         }
       },
@@ -442,6 +443,34 @@
       },
       "discharge_power_limit": {
         "name": "Discharge power cap",
+        "state_attributes": {
+          "set_by": {
+            "name": "Set by"
+          },
+          "set_by_until": {
+            "name": "Valid until"
+          },
+          "ignored_by_group": {
+            "name": "Ignored: set by the group"
+          }
+        }
+      },
+      "charge_power_min": {
+        "name": "Minimum charge power",
+        "state_attributes": {
+          "set_by": {
+            "name": "Set by"
+          },
+          "set_by_until": {
+            "name": "Valid until"
+          },
+          "ignored_by_group": {
+            "name": "Ignored: set by the group"
+          }
+        }
+      },
+      "discharge_power_min": {
+        "name": "Minimum discharge power",
         "state_attributes": {
           "set_by": {
             "name": "Set by"
