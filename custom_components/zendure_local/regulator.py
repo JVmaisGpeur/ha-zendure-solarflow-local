@@ -120,6 +120,12 @@ PEAK_WATCH_MODES = (MODE_OFF, MODE_MANUAL)  # modes sans régulation : on survei
 MIN_POWER_MODES = (MODE_SMART, MODE_SMART_CHARGE, MODE_SMART_DISCHARGE, MODE_SOLAR)
 MIN_POWER_RESTART = 50.0  # W au-dessus du minimum (ou 10 % du minimum) pour repartir
 MIN_POWER_HOLD_S = 10.0  # s sous le minimum avant l'arrêt : un creux bref ne coupe pas la batterie
+# Départ et changement de sens (v1.10.0), mêmes valeurs que l'intégration officielle Zendure-HA :
+# moins de bascules, donc moins de claquements du relais
+START_POWER = 50.0  # W : au repos, ou pour changer de sens, il faut un besoin plus grand
+CHARGE_WAIT_S = 2.0  # s de surplus avant de charger…
+CHARGE_WAIT_LONG_S = 60.0  # s : … ou plus si la dernière attente est récente
+CHARGE_WAIT_RECENT_S = 300.0  # s
 
 
 def tuner_store(hass: HomeAssistant, entry_id: str) -> Store:
@@ -152,6 +158,9 @@ class ZendureRegulator:
         self.discharge_power_min: float = 0.0
         self._min_since: float | None = None  # début du passage sous le minimum
         self._min_rest = False  # laissée au repos par cette règle
+        self._start_rest = False  # laissée au repos par le seuil de départ
+        self._charge_at: float | None = None  # charge permise à partir de cet instant
+        self._charge_last = -1e9  # fin de la dernière attente avant charge
         self._manual_wanted: float | None = None  # consigne manuelle demandée (avant plafonds)
         # Écrêtage (v1.8.0), réglables à chaud (entités peak_limit et peak_reserve)
         self.phase_sensor: str | None = opts.get(CONF_PHASE_SENSOR) or None
@@ -545,6 +554,7 @@ class ZendureRegulator:
         self.mode = mode
         self._last_dir = 0
         self._min_since, self._min_rest = None, False
+        self._charge_at, self._start_rest = None, False
         self._manual_wanted = self.coordinator.power_setpoint if mode == MODE_MANUAL else None
         self.shaving = self.shaving_binding = False
         self._calm_since = None
@@ -851,6 +861,32 @@ class ZendureRegulator:
             return 0.0, wanted >= self.deadband
         return sign * max(low, watts * sign), False
 
+    def apply_start(self, watts: float, sp: float, need: float | None) -> tuple[float, bool]:
+        """Départ et changement de sens (v1.10.0), comme l'intégration officielle Zendure-HA.
+
+        - au repos, ou pour changer de sens : rien sous 50 W ;
+        - avant de charger : 2 s de surplus, 60 s si la dernière attente a moins de 5 minutes.
+        La décharge, elle, part tout de suite. Une batterie en marche suit même un petit besoin.
+        Retourne la consigne et vrai si le seuil de départ laisse la batterie au repos."""
+        if self.mode not in MIN_POWER_MODES:
+            self._charge_at, self._start_rest = None, False
+            return watts, False
+        if need is None:  # mesure déjà utilisée : la dernière décision reste valable
+            return watts, self._start_rest and watts == 0
+        if need >= 0 and watts >= 0:
+            self._charge_at = None
+        elif need < 0 and sp >= 0 and self.mode != MODE_SOLAR:
+            now = time.monotonic()
+            if self._charge_at is None:
+                recent = now - self._charge_last <= CHARGE_WAIT_RECENT_S
+                self._charge_at = self._charge_last = now + (CHARGE_WAIT_LONG_S if recent else CHARGE_WAIT_S)
+            if now < self._charge_at:
+                watts = max(0.0, watts)
+        self._start_rest = False
+        if watts * sp <= 0 and abs(need) <= START_POWER:
+            watts, self._start_rest = 0.0, abs(need) >= self.deadband
+        return watts, self._start_rest
+
     @property
     def caps_active(self) -> bool:
         return (
@@ -897,10 +933,16 @@ class ZendureRegulator:
         c = self.coordinator
         wanted = new
         new, resting = self.apply_minimum(new, sp, need)
+        new, idle = self.apply_start(new, sp, need)
+        resting = resting or idle
         # Les modes normaux gardent la réserve d'écrêtage ; l'écrêtage, lui, peut s'en servir
         new, reason = c.feasible(new, charge_target, reserve=self.peak_reserve)
         capped, cap_state = self.apply_caps(new)
-        if cap_state == STATE_LOAD_EXCLUDED and 0 < capped < self.discharge_power_min and need is not None:
+        if (
+            cap_state == STATE_LOAD_EXCLUDED
+            and need is not None
+            and (0 < capped < self.discharge_power_min or (sp <= 0 < capped <= START_POWER and self.mode in MIN_POWER_MODES))
+        ):
             capped, resting = 0.0, True  # ce qui reste à couvrir est sous le minimum
         if cap_state and not reason:
             reason = cap_state

@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.10.0
+
+Moins de bascules entre charge, repos et décharge, donc moins de claquements du relais. Mêmes règles et mêmes valeurs que l'intégration officielle Zendure-HA. Actif dès la mise à jour, rien à régler.
+
+### Nouveautés
+- **Seuil de départ de 50 W** : au repos, ou pour changer de sens, un besoin ou un surplus de 50 W ou moins laisse la batterie au repos (état `below_minimum`). Une batterie en marche suit même un petit besoin. / From idle, or to change direction, more than 50 W is needed.
+- **Attente avant de charger** : 2 s de surplus, ou 60 s si la dernière attente a moins de 5 minutes. La décharge part toujours tout de suite. / Waits 2 s before charging, 60 s if it already waited less than 5 minutes ago; discharging starts at once.
+
+### Changements
+- **Une seule batterie à faible puissance** (toujours désactivé par défaut) : la batterie choisie est la plus pleine pour décharger et la plus vide pour charger, selon le niveau en % et non plus selon l'énergie en kWh. L'autre prend la place au-delà de 3 points d'écart. Les seuils suivent la puissance des batteries : pour deux batteries de 2 400 W, une seule sous 720 W (300 W avant), les deux à partir de 1 200 W (500 W avant). / Single battery at low power: picks the fullest to discharge, the emptiest to charge; thresholds now follow the batteries' power.
+
+### À savoir
+- Dans une simulation où la production suit de près la consommation (deux batteries, 96 minutes), les changements d'état passent de 481 à 153, et à 67 avec « Une seule batterie à faible puissance ». Les échanges avec le réseau changent très peu. / Simulated: 481 state changes down to 153, or 67 with a single battery.
+- « Stocker le solaire » n'attend pas. La charge réseau, la consigne manuelle et l'écrêtage ne sont pas concernés. / Store solar does not wait; grid charging, manual setpoint and peak shaving are unchanged.
+- Aucune entité ni donnée ajoutée ou retirée : rien à nettoyer. / Nothing to clean up.
+
 ## v1.9.1
 
 Nettoyage à la suppression. Aucun changement de régulation.

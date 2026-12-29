@@ -45,8 +45,10 @@ _LOGGER = logging.getLogger(__name__)
 REDISPATCH_TOLERANCE = 50  # W : écart entre la part prévue et la consigne d'un membre
 STARTUP_GRACE = 90  # s : pas d'alerte pendant le démarrage (les batteries se chargent)
 # Z7 (v1.8.0) : une seule batterie pour les petites puissances
-SINGLE_ON_W = 300.0  # W : en dessous, une seule batterie
-SINGLE_OFF_W = 500.0  # W : à partir de là, toutes les batteries
+# v1.10.0 : seuils et choix de la batterie comme l'intégration officielle Zendure-HA
+SINGLE_ON_SHARE = 0.15  # une seule batterie si chacune travaillait sous 15 % de sa puissance maximale
+SINGLE_OFF_SHARE = 0.5  # toutes à partir de 50 % de la puissance maximale d'une batterie
+SINGLE_SOC_GAP = 3.0  # points : au-delà, l'autre batterie prend la place
 SINGLE_GAP_S = 150.0  # s minimum entre deux changements (sauf puissance hors de portée d'une seule)
 
 
@@ -349,11 +351,13 @@ class ZendureGroupHub:
 
     # ------------------------------------------------------------ Z7 : une seule batterie
     def _single_members(self, total: float, members: list[dsp.Member]) -> list[dsp.Member]:
-        """Sous 300 W, une seule batterie travaille ; toutes à partir de 500 W.
+        """À faible puissance, une seule batterie travaille (deux 2 400 W : sous 720 W, puis
+        les deux à partir de 1 200 W).
 
         Au moins 150 s entre deux changements, sauf si la puissance demandée dépasse ce que
-        la batterie seule peut faire. La batterie choisie est celle qui a le plus d'énergie
-        (décharge) ou le plus de place (charge) ; si elle ne peut plus, l'autre prend le relais."""
+        la batterie seule peut faire. La batterie choisie est la plus pleine (décharge) ou la
+        plus vide (charge) ; à niveau égal, celle qui a le plus d'énergie ou de place. L'autre
+        prend la place si elle ne peut plus, ou si l'écart de niveau dépasse 3 points."""
         if not self.single_low_power or self.strategy == dsp.PRIORITY or len(members) < 2:
             self.single_member = None
             return members
@@ -367,20 +371,28 @@ class ZendureGroupHub:
             return members
 
         def best() -> str:
-            def room(m: dsp.Member) -> float:
+            def rank(m: dsp.Member) -> tuple[float, float]:
                 pts = (m.soc - m.min_soc) if sign > 0 else (m.max_soc - m.soc)
-                return pts / 100 * m.capacity
+                return sign * m.soc, pts / 100 * m.capacity
 
-            return max(able.values(), key=room).id
+            return max(able.values(), key=rank).id
+
+        rated = min(dsp._cap(m, sign) for m in able.values())
+        off_w = SINGLE_OFF_SHARE * rated
+        on_w = min(SINGLE_ON_SHARE * rated * len(able), 0.8 * off_w)
 
         single = self.single_member
         if single is not None and (sign != self._single_sign or single not in able):
             single = best()  # autre sens, ou batterie à sa limite : relais immédiat
+        elif single is not None and now - self._single_switch >= SINGLE_GAP_S:
+            other = best()
+            if sign * (able[other].soc - able[single].soc) > SINGLE_SOC_GAP:
+                single, self._single_switch = other, now
         if single is None:
-            if amount < SINGLE_ON_W and now - self._single_switch >= SINGLE_GAP_S:
+            if amount < on_w and now - self._single_switch >= SINGLE_GAP_S:
                 single = best()
                 self._single_switch = now
-        elif amount >= SINGLE_OFF_W and (
+        elif amount >= off_w and (
             now - self._single_switch >= SINGLE_GAP_S or amount > dsp._cap(able[single], sign)
         ):
             single = None

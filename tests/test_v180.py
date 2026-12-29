@@ -282,7 +282,7 @@ async def s_three_phase_without_sensor(loop):
 
 
 async def s_single_battery(loop):
-    """Z7 : sous 300 W une seule batterie, les deux à partir de 500 W, 150 s entre deux changements."""
+    """Z7 : sous 720 W une seule batterie, les deux à partir de 1 200 W, 150 s entre deux changements."""
     specs = {AC: dict(SPECS[AC], soc=60), ACP: dict(SPECS[ACP], soc=60)}
     hass, integ, bats, entries, g = await w.setup(loop, specs, group={"hosts": [AC, ACP], "options": {}})
     for e in entries.values():
@@ -314,14 +314,14 @@ async def s_single_battery(loop):
     assert working == [ACP], working
     assert sw.extra_state_attributes == {"active_battery": "Zendure solarFlow2400AC+"}
     ok("Une seule batterie, 200 W : seule la batterie qui a le plus d'énergie fournit")
-    world.load = 600
+    world.load = 1400
     await asyncio.sleep(170)
     assert all(abs(b.ac) > 100 for b in bats.values()), {k: round(b.ac) for k, b in bats.items()}
-    ok("600 W : les deux batteries")
-    world.load = 400
+    ok("1 400 W : les deux batteries")
+    world.load = 950
     await asyncio.sleep(200)
-    assert all(abs(b.ac) > 100 for b in bats.values()), "entre 300 et 500 W : rien ne change"
-    for load in (200, 650, 150, 700, 250):
+    assert all(abs(b.ac) > 100 for b in bats.values()), "entre 720 et 1 200 W : rien ne change"
+    for load in (200, 1450, 150, 1500, 250):
         world.load = load
         await asyncio.sleep(60)
     await asyncio.sleep(200)

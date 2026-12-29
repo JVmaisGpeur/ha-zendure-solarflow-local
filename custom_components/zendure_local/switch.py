@@ -53,7 +53,7 @@ class ZendureAutoTuneSwitch(ZendureEntity, SwitchEntity, RestoreEntity):
 
 
 class ZendureSingleBatterySwitch(ZendureEntity, SwitchEntity, RestoreEntity):
-    """Z7 : sous 300 W, une seule batterie du groupe travaille (désactivé par défaut)."""
+    """Z7 : à faible puissance, une seule batterie du groupe travaille (désactivé par défaut)."""
 
     _attr_translation_key = "single_battery_low_power"
     _attr_entity_category = EntityCategory.CONFIG
