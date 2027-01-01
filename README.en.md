@@ -186,7 +186,7 @@ In “Simultaneous”, two batteries of the same power get the same share: the s
 - Each battery stays within its limits (power, min / max SOC, target SOC); what it cannot take is moved to the others.
 - An unreachable, faulty or released battery leaves the dispatch: the group keeps running with the others (**Degraded** state, Repairs alert) and takes it back when it returns.
 
-![Group card](docs/apercu-groupe.png)
+<p align="center"><img src="docs/apercu-groupe-en.png" alt="Group card" width="450"></p>
 
 ## Power limits and circuits
 
@@ -216,7 +216,7 @@ An unknown pack raises an alert: enter the capacity in the battery options. **Av
 
 The integration installs and loads its own card: **nothing to add to resources or HACS**.
 
-![Card preview](docs/apercu-carte.png)
+![Card preview](docs/apercu-carte-en.png)
 
 Dashboard → **Edit** → **Add card** → **Zendure SolarFlow**, or in YAML:
 

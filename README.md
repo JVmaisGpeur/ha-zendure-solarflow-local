@@ -186,7 +186,7 @@ En « Simultanée », deux batteries de même puissance reçoivent la même part
 - Chaque batterie reste dans ses limites (puissance, SOC min / max, SOC cible) ; ce qu'elle ne peut pas prendre est reporté sur les autres.
 - Une batterie injoignable, en défaut ou sortie du pilotage quitte la répartition : le groupe continue avec les autres (état **Dégradé**, alerte dans Réparations) et la reprend à son retour.
 
-![Carte d'un groupe](docs/apercu-groupe.png)
+<p align="center"><img src="docs/apercu-groupe.png" alt="Carte d'un groupe" width="450"></p>
 
 ## Limites de puissance et circuits
 
